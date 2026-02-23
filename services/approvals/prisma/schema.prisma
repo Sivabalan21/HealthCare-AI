@@ -1,0 +1,62 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["multiSchema"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["approvals"]
+}
+
+model ApprovalMirror {
+  id                  String    @id @default(uuid())
+  approvalId          String    @unique @map("approval_id")
+  entityType          String    @map("entity_type")
+  entityReferenceId   String    @map("entity_reference_id")
+  requiredRoleIds     String[]  @map("required_role_ids")
+  requestedByRole     String    @map("requested_by_role")
+  initiatedByUserId   String    @map("initiated_by_user_id")
+  status              String    @default("PENDING")
+  currentStep         String?   @map("current_step")
+  sentToVibeflow      Boolean   @default(false) @map("sent_to_vibeflow")
+  vibeflowSentAt      DateTime? @map("vibeflow_sent_at")
+  vibeflowError       String?   @map("vibeflow_error")
+  offlineMode         Boolean   @default(false) @map("offline_mode")
+  decisionTimestamp   DateTime? @map("decision_timestamp")
+  decidedByRoleId     String?   @map("decided_by_role_id")
+  escalationFlag      Boolean   @default(false) @map("escalation_flag")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  events ApprovalEvent[]
+
+  @@map("approval_mirror")
+  @@schema("approvals")
+}
+
+model ApprovalEvent {
+  id          String   @id @default(uuid())
+  approvalId  String   @map("approval_id")
+  eventType   String   @map("event_type")
+  payload     Json
+  processedAt DateTime? @map("processed_at")
+  isIdempotent Boolean @default(false) @map("is_idempotent")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  approval ApprovalMirror @relation(fields: [approvalId], references: [approvalId])
+
+  @@map("approval_events")
+  @@schema("approvals")
+}
+
+model RoleMismatchLog {
+  id         String   @id @default(uuid())
+  approvalId String   @map("approval_id")
+  roleId     String   @map("role_id")
+  reason     String
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("role_mismatch_logs")
+  @@schema("approvals")
+}

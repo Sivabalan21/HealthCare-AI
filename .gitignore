@@ -1,0 +1,6 @@
+frontend/node_modules/
+services/approvals/node_modules/
+services/notifications/node_modules/
+services/ai/node_modules/
+services/auth/node_modules/
+services/healthcare/node_modules/

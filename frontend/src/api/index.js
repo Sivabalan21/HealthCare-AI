@@ -1,0 +1,142 @@
+import { authClient, hcClient, notifClient, approvalsClient } from './client';
+
+// ─── Auth API ──────────────────────────────────────────────────────────────
+export const authAPI = {
+  login: async (email, password) => {
+    const res = await authClient.post('/login', { email, password });
+    return res.data;
+  },
+  logout: async (refreshToken) => {
+    await authClient.post('/logout', { refreshToken });
+  },
+  register: async (data) => {
+    const res = await authClient.post('/register', data);
+    return res.data;
+  },
+  me: async () => {
+    const res = await authClient.get('/me');
+    return res.data;
+  },
+};
+
+// ─── Patient API ───────────────────────────────────────────────────────────
+export const patientAPI = {
+  list: async (params) => { const r = await hcClient.get('/patients', { params }); return r.data; },
+  get: async (id) => { const r = await hcClient.get(`/patients/${id}`); return r.data; },
+  create: async (data) => { const r = await hcClient.post('/patients', data); return r.data; },
+  update: async (id, data) => { const r = await hcClient.put(`/patients/${id}`, data); return r.data; },
+  delete: async (id) => { const r = await hcClient.delete(`/patients/${id}`); return r.data; },
+  // Allergies
+  addAllergy: async (id, data) => { const r = await hcClient.post(`/patients/${id}/allergies`, data); return r.data; },
+  deleteAllergy: async (id, allergyId) => { const r = await hcClient.delete(`/patients/${id}/allergies/${allergyId}`); return r.data; },
+  // Conditions
+  addCondition: async (id, data) => { const r = await hcClient.post(`/patients/${id}/conditions`, data); return r.data; },
+  updateCondition: async (id, conditionId, data) => { const r = await hcClient.put(`/patients/${id}/conditions/${conditionId}`, data); return r.data; },
+  deleteCondition: async (id, conditionId) => { const r = await hcClient.delete(`/patients/${id}/conditions/${conditionId}`); return r.data; },
+  // Insurance
+  addInsurance: async (id, data) => { const r = await hcClient.post(`/patients/${id}/insurance`, data); return r.data; },
+  updateInsurance: async (id, insuranceId, data) => { const r = await hcClient.put(`/patients/${id}/insurance/${insuranceId}`, data); return r.data; },
+  deleteInsurance: async (id, insuranceId) => { const r = await hcClient.delete(`/patients/${id}/insurance/${insuranceId}`); return r.data; },
+  // Documents & History
+  uploadDocument: async (id, formData) => { const r = await hcClient.post(`/patients/${id}/documents`, formData, { headers: { 'Content-Type': 'multipart/form-data' } }); return r.data; },
+  getHistory: async (id) => { const r = await hcClient.get(`/patients/${id}/history`); return r.data; },
+};
+
+// ─── Appointment API ───────────────────────────────────────────────────────
+export const appointmentAPI = {
+  list: async (params) => { const r = await hcClient.get('/appointments', { params }); return r.data; },
+  get: async (id) => { const r = await hcClient.get(`/appointments/${id}`); return r.data; },
+  create: async (data) => { const r = await hcClient.post('/appointments', data); return r.data; },
+  reschedule: async (id, data) => { const r = await hcClient.patch(`/appointments/${id}/reschedule`, data); return r.data; },
+  cancel: async (id, reason) => { const r = await hcClient.patch(`/appointments/${id}/cancel`, { reason }); return r.data; },
+  recordAttendance: async (id, data) => { const r = await hcClient.post(`/appointments/${id}/attendance`, data); return r.data; },
+  getSlots: async (params) => { const r = await hcClient.get('/appointments/slots', { params }); return r.data; },
+  createSlot: async (data) => { const r = await hcClient.post('/appointments/slots', data); return r.data; },
+  addToWaitlist: async (data) => { const r = await hcClient.post('/appointments/waitlist', data); return r.data; },
+};
+
+// ─── Clinical API ──────────────────────────────────────────────────────────
+export const clinicalAPI = {
+  createConsultation: async (data) => { const r = await hcClient.post('/clinical/consultations', data); return r.data; },
+  listConsultations: async (params) => { const r = await hcClient.get('/clinical/consultations', { params }); return r.data; },
+  getConsultation: async (id) => { const r = await hcClient.get(`/clinical/consultations/${id}`); return r.data; },
+  saveNote: async (id, data) => { const r = await hcClient.post(`/clinical/consultations/${id}/notes`, data); return r.data; },
+  transcribe: async (id, data) => { const r = await hcClient.post(`/clinical/consultations/${id}/notes/transcribe`, data); return r.data; },
+  confirmNote: async (id) => { const r = await hcClient.post(`/clinical/consultations/${id}/notes/confirm`); return r.data; },
+  suggestICD: async (id, clinicalText) => { const r = await hcClient.post(`/clinical/consultations/${id}/icd-suggest`, { clinicalText }); return r.data; },
+  saveDiagnoses: async (id, codes) => { const r = await hcClient.post(`/clinical/consultations/${id}/diagnoses`, { codes }); return r.data; },
+  addPrescription: async (id, data) => { const r = await hcClient.post(`/clinical/consultations/${id}/prescriptions`, data); return r.data; },
+};
+
+// ─── Lab API ───────────────────────────────────────────────────────────────
+export const labAPI = {
+  submit: async (data) => { const r = await hcClient.post('/lab/results', data); return r.data; },
+  list: async (params) => { const r = await hcClient.get('/lab/results', { params }); return r.data; },
+  get: async (id) => { const r = await hcClient.get(`/lab/results/${id}`); return r.data; },
+  listThresholds: async () => { const r = await hcClient.get('/lab/thresholds'); return r.data; },
+  upsertThreshold: async (data) => { const r = await hcClient.post('/lab/thresholds', data); return r.data; },
+  resolveFlag: async (id) => { const r = await hcClient.patch(`/lab/flags/${id}/resolve`); return r.data; },
+};
+
+// ─── Imaging API ───────────────────────────────────────────────────────────
+export const imagingAPI = {
+  upload: async (formData) => {
+    const r = await hcClient.post('/imaging/upload', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+    return r.data;
+  },
+  list: async (params) => { const r = await hcClient.get('/imaging/images', { params }); return r.data; },
+  get: async (id) => { const r = await hcClient.get(`/imaging/images/${id}`); return r.data; },
+  analyze: async (id) => { const r = await hcClient.post(`/imaging/images/${id}/analyze`); return r.data; },
+  confirm: async (id) => { const r = await hcClient.post(`/imaging/analysis/${id}/confirm`); return r.data; },
+};
+
+// ─── Billing API ───────────────────────────────────────────────────────────
+export const billingAPI = {
+  createInvoice: async (data) => { const r = await hcClient.post('/billing/invoices', data); return r.data; },
+  listInvoices: async (params) => { const r = await hcClient.get('/billing/invoices', { params }); return r.data; },
+  getInvoice: async (id) => { const r = await hcClient.get(`/billing/invoices/${id}`); return r.data; },
+  finalizeInvoice: async (id) => { const r = await hcClient.post(`/billing/invoices/${id}/finalize`); return r.data; },
+  recordPayment: async (id, data) => { const r = await hcClient.post(`/billing/invoices/${id}/payments`, data); return r.data; },
+  submitClaim: async (data) => { const r = await hcClient.post('/billing/claims', data); return r.data; },
+  listClaims: async (params) => { const r = await hcClient.get('/billing/claims', { params }); return r.data; },
+  recordDenial: async (id, data) => { const r = await hcClient.post(`/billing/claims/${id}/denial`, data); return r.data; },
+};
+
+// ─── Alerts API ────────────────────────────────────────────────────────────
+export const alertsAPI = {
+  computeRisk: async (patientId) => { const r = await hcClient.post(`/alerts/compute-risk/${patientId}`); return r.data; },
+  list: async (params) => { const r = await hcClient.get('/alerts', { params }); return r.data; },
+  get: async (id) => { const r = await hcClient.get(`/alerts/${id}`); return r.data; },
+  acknowledge: async (id, notes) => { const r = await hcClient.post(`/alerts/${id}/acknowledge`, { notes }); return r.data; },
+  resolve: async (id, notes) => { const r = await hcClient.post(`/alerts/${id}/resolve`, { notes }); return r.data; },
+  getRiskHistory: async (patientId) => { const r = await hcClient.get(`/alerts/risk-scores/${patientId}`); return r.data; },
+};
+
+// ─── RAG API ───────────────────────────────────────────────────────────────
+export const ragAPI = {
+  query: async (query, topK) => { const r = await hcClient.post('/rag/query', { query, topK }); return r.data; },
+  uploadDocument: async (formData) => {
+    const r = await hcClient.post('/rag/documents', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+    return r.data;
+  },
+  listDocuments: async (params) => { const r = await hcClient.get('/rag/documents', { params }); return r.data; },
+  getQueryLogs: async () => { const r = await hcClient.get('/rag/query-logs'); return r.data; },
+};
+
+// ─── Notifications API ─────────────────────────────────────────────────────
+export const notificationsAPI = {
+  list: async (params) => { const r = await notifClient.get('/', { params }); return r.data; },
+  getUnreadCount: async () => { const r = await notifClient.get('/unread-count'); return r.data; },
+  markRead: async (id) => { const r = await notifClient.patch(`/${id}/read`); return r.data; },
+  markAllRead: async () => { const r = await notifClient.post('/mark-all-read'); return r.data; },
+};
+
+// ─── Users API ─────────────────────────────────────────────────────────────
+export const usersAPI = {
+  list: async (params) => { const r = await authClient.get('/api/users', { params }); return r.data; },
+  get: async (id) => { const r = await authClient.get(`/api/users/${id}`); return r.data; },
+  update: async (id, data) => { const r = await authClient.patch(`/api/users/${id}`, data); return r.data; },
+  unlock: async (id) => { const r = await authClient.post(`/api/users/${id}/unlock`); return r.data; },
+  getAuditLogs: async (params) => { const r = await authClient.get('/api/users/audit-logs', { params }); return r.data; },
+  listRoles: async () => { const r = await authClient.get('/api/roles'); return r.data; },
+};

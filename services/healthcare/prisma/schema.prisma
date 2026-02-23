@@ -1,0 +1,651 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["multiSchema"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["patient", "appointment", "clinical", "lab", "imaging", "billing", "alerts", "rag"]
+}
+
+// ══════════════════════════════════════════════════════════════
+// MODULE 2: PATIENT MANAGEMENT
+// ══════════════════════════════════════════════════════════════
+
+model Patient {
+  id                    String    @id @default(uuid())
+  mrn                   String    @unique @map("mrn") // Medical Record Number
+  firstNameEncrypted    String    @map("first_name_encrypted")
+  lastNameEncrypted     String    @map("last_name_encrypted")
+  dobEncrypted          String    @map("dob_encrypted")
+  genderEncrypted       String    @map("gender_encrypted")
+  phoneEncrypted        String?   @map("phone_encrypted")
+  emailEncrypted        String?   @map("email_encrypted")
+  addressEncrypted      String?   @map("address_encrypted")
+  bloodGroup            String?   @map("blood_group")
+  isActive              Boolean   @default(true) @map("is_active")
+  isDeleted             Boolean   @default(false) @map("is_deleted")
+  deletedAt             DateTime? @map("deleted_at")
+  version               Int       @default(1)
+  createdByUserId       String    @map("created_by_user_id")
+  updatedByUserId       String?   @map("updated_by_user_id")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  history          PatientHistory[]
+  allergies        Allergy[]
+  chronicConditions ChronicCondition[]
+  insuranceDetails InsuranceDetail[]
+  documents        PatientDocument[]
+  appointments     Appointment[]
+  consultations    Consultation[]
+  labResults       LabResult[]
+  medicalImages    MedicalImage[]
+  invoices         Invoice[]
+  riskScores       RiskScore[]
+
+  @@map("patients")
+  @@schema("patient")
+}
+
+model PatientHistory {
+  id            String   @id @default(uuid())
+  patientId     String   @map("patient_id")
+  changedByUser String   @map("changed_by_user")
+  changeType    String   @map("change_type")
+  fieldChanged  String   @map("field_changed")
+  oldValue      String?  @map("old_value")
+  newValue      String?  @map("new_value")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@map("patient_history")
+  @@schema("patient")
+}
+
+model Allergy {
+  id          String   @id @default(uuid())
+  patientId   String   @map("patient_id")
+  allergen    String
+  reaction    String?
+  severity    String   @default("MODERATE")
+  notes       String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@map("allergies")
+  @@schema("patient")
+}
+
+model ChronicCondition {
+  id          String   @id @default(uuid())
+  patientId   String   @map("patient_id")
+  icdCode     String?  @map("icd_code")
+  name        String
+  diagnosedAt DateTime? @map("diagnosed_at")
+  status      String   @default("ACTIVE")
+  notes       String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@map("chronic_conditions")
+  @@schema("patient")
+}
+
+model InsuranceDetail {
+  id             String   @id @default(uuid())
+  patientId      String   @map("patient_id")
+  provider       String
+  policyNumber   String   @map("policy_number")
+  groupNumber    String?  @map("group_number")
+  holderName     String   @map("holder_name")
+  validUntil     DateTime? @map("valid_until")
+  isPrimary      Boolean  @default(true) @map("is_primary")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@map("insurance_details")
+  @@schema("patient")
+}
+
+model PatientDocument {
+  id           String   @id @default(uuid())
+  patientId    String   @map("patient_id")
+  documentType String   @map("document_type")
+  fileName     String   @map("file_name")
+  filePath     String   @map("file_path")
+  mimeType     String   @map("mime_type")
+  fileSizeBytes Int     @map("file_size_bytes")
+  uploadedBy   String   @map("uploaded_by")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@map("patient_documents")
+  @@schema("patient")
+}
+
+// ══════════════════════════════════════════════════════════════
+// MODULE 3: APPOINTMENT SERVICE
+// ══════════════════════════════════════════════════════════════
+
+model TimeSlot {
+  id           String   @id @default(uuid())
+  doctorUserId String   @map("doctor_user_id")
+  date         DateTime
+  startTime    DateTime @map("start_time")
+  endTime      DateTime @map("end_time")
+  isAvailable  Boolean  @default(true) @map("is_available")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  appointments Appointment[]
+
+  @@map("time_slots")
+  @@schema("appointment")
+}
+
+model Appointment {
+  id              String    @id @default(uuid())
+  patientId       String    @map("patient_id")
+  doctorUserId    String    @map("doctor_user_id")
+  timeSlotId      String?   @map("time_slot_id")
+  scheduledAt     DateTime  @map("scheduled_at")
+  durationMinutes Int       @default(30) @map("duration_minutes")
+  status          String    @default("SCHEDULED")
+  type            String    @default("CONSULTATION")
+  reason          String?
+  notes           String?
+  cancelledAt     DateTime? @map("cancelled_at")
+  cancelledBy     String?   @map("cancelled_by")
+  rescheduledFrom String?   @map("rescheduled_from")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  patient         Patient        @relation(fields: [patientId], references: [id])
+  timeSlot        TimeSlot?      @relation(fields: [timeSlotId], references: [id])
+  attendanceRecord AttendanceRecord?
+  reminderLogs    ReminderLog[]
+  noShowRiskScore NoShowRiskScore?
+  waitlistEntry   Waitlist?
+
+  @@map("appointments")
+  @@schema("appointment")
+}
+
+model Waitlist {
+  id            String   @id @default(uuid())
+  patientId     String   @map("patient_id")
+  doctorUserId  String   @map("doctor_user_id")
+  appointmentId String?  @unique @map("appointment_id")
+  requestedDate DateTime @map("requested_date")
+  priority      Int      @default(5)
+  status        String   @default("WAITING")
+  notes         String?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  appointment Appointment? @relation(fields: [appointmentId], references: [id])
+
+  @@map("waitlist")
+  @@schema("appointment")
+}
+
+model AttendanceRecord {
+  id             String    @id @default(uuid())
+  appointmentId  String    @unique @map("appointment_id")
+  status         String    @default("PENDING")
+  checkedInAt    DateTime? @map("checked_in_at")
+  checkedOutAt   DateTime? @map("checked_out_at")
+  recordedByUser String    @map("recorded_by_user")
+  notes          String?
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id])
+
+  @@map("attendance_records")
+  @@schema("appointment")
+}
+
+model ReminderLog {
+  id            String   @id @default(uuid())
+  appointmentId String   @map("appointment_id")
+  channel       String
+  status        String   @default("PENDING")
+  sentAt        DateTime? @map("sent_at")
+  errorMessage  String?  @map("error_message")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id])
+
+  @@map("reminder_logs")
+  @@schema("appointment")
+}
+
+model NoShowRiskScore {
+  id            String   @id @default(uuid())
+  appointmentId String   @unique @map("appointment_id")
+  score         Float
+  factors       Json
+  aiModelVersion String  @map("ai_model_version")
+  computedAt    DateTime @default(now()) @map("computed_at")
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id])
+
+  @@map("no_show_risk_scores")
+  @@schema("appointment")
+}
+
+// ══════════════════════════════════════════════════════════════
+// MODULE 4: CLINICAL NOTES + VOICE AI
+// ══════════════════════════════════════════════════════════════
+
+model Consultation {
+  id             String    @id @default(uuid())
+  patientId      String    @map("patient_id")
+  doctorUserId   String    @map("doctor_user_id")
+  consultedAt    DateTime  @map("consulted_at")
+  status         String    @default("IN_PROGRESS")
+  chiefComplaint String?   @map("chief_complaint")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  patient       Patient        @relation(fields: [patientId], references: [id])
+  clinicalNotes ClinicalNote[]
+  prescriptions Prescription[]
+  aiLogs        AiRecommendationLog[]
+
+  @@map("consultations")
+  @@schema("clinical")
+}
+
+model ClinicalNote {
+  id              String   @id @default(uuid())
+  consultationId  String   @map("consultation_id")
+  subjective      String?
+  objective       String?
+  assessment      String?
+  plan            String?
+  rawTranscript   String?  @map("raw_transcript")
+  transcriptionSource String? @map("transcription_source")
+  isConfirmedByDoctor Boolean @default(false) @map("is_confirmed_by_doctor")
+  confirmedAt     DateTime? @map("confirmed_at")
+  confirmedByUser String?  @map("confirmed_by_user")
+  version         Int      @default(1)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  consultation Consultation  @relation(fields: [consultationId], references: [id])
+  versions     NoteVersion[]
+  diagnosisCodes DiagnosisCode[]
+
+  @@map("clinical_notes")
+  @@schema("clinical")
+}
+
+model DiagnosisCode {
+  id             String   @id @default(uuid())
+  clinicalNoteId String   @map("clinical_note_id")
+  icdCode        String   @map("icd_code")
+  description    String
+  isPrimary      Boolean  @default(false) @map("is_primary")
+  isAiSuggested  Boolean  @default(false) @map("is_ai_suggested")
+  confirmedByDoc Boolean  @default(false) @map("confirmed_by_doc")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  clinicalNote ClinicalNote @relation(fields: [clinicalNoteId], references: [id])
+
+  @@map("diagnosis_codes")
+  @@schema("clinical")
+}
+
+model Prescription {
+  id             String   @id @default(uuid())
+  consultationId String   @map("consultation_id")
+  medicationName String   @map("medication_name")
+  dosage         String
+  frequency      String
+  duration       String
+  instructions   String?
+  issuedAt       DateTime @default(now()) @map("issued_at")
+  doctorUserId   String   @map("doctor_user_id")
+
+  consultation Consultation @relation(fields: [consultationId], references: [id])
+
+  @@map("prescriptions")
+  @@schema("clinical")
+}
+
+model NoteVersion {
+  id             String   @id @default(uuid())
+  clinicalNoteId String   @map("clinical_note_id")
+  version        Int
+  snapshot       Json
+  savedByUser    String   @map("saved_by_user")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  clinicalNote ClinicalNote @relation(fields: [clinicalNoteId], references: [id])
+
+  @@map("note_versions")
+  @@schema("clinical")
+}
+
+model AiRecommendationLog {
+  id             String   @id @default(uuid())
+  consultationId String?  @map("consultation_id")
+  module         String
+  inputSummary   String   @map("input_summary")
+  aiOutput       Json     @map("ai_output")
+  modelUsed      String   @map("model_used")
+  wasAccepted    Boolean? @map("was_accepted")
+  acceptedByUser String?  @map("accepted_by_user")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  consultation Consultation? @relation(fields: [consultationId], references: [id])
+
+  @@map("ai_recommendation_logs")
+  @@schema("clinical")
+}
+
+// ══════════════════════════════════════════════════════════════
+// MODULE 5: LAB INTEGRATION
+// ══════════════════════════════════════════════════════════════
+
+model AbnormalThresholdConfig {
+  id          String   @id @default(uuid())
+  testName    String   @map("test_name")
+  unit        String?
+  normalMin   Float?   @map("normal_min")
+  normalMax   Float?   @map("normal_max")
+  criticalMin Float?   @map("critical_min")
+  criticalMax Float?   @map("critical_max")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([testName])
+  @@map("abnormal_threshold_config")
+  @@schema("lab")
+}
+
+model LabResult {
+  id              String    @id @default(uuid())
+  patientId       String    @map("patient_id")
+  orderedByUser   String    @map("ordered_by_user")
+  testName        String    @map("test_name")
+  value           Float
+  unit            String?
+  severity        String    @default("NORMAL")
+  referenceRange  String?   @map("reference_range")
+  collectedAt     DateTime  @map("collected_at")
+  reportedAt      DateTime? @map("reported_at")
+  notes           String?
+  approvalId      String?   @map("approval_id")
+  approvalStatus  String?   @map("approval_status")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  patient  Patient    @relation(fields: [patientId], references: [id])
+  labFlags LabFlag[]
+
+  @@map("lab_results")
+  @@schema("lab")
+}
+
+model LabFlag {
+  id          String   @id @default(uuid())
+  labResultId String   @map("lab_result_id")
+  flagType    String   @map("flag_type")
+  message     String
+  severity    String
+  resolvedAt  DateTime? @map("resolved_at")
+  resolvedBy  String?  @map("resolved_by")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  labResult LabResult @relation(fields: [labResultId], references: [id])
+
+  @@map("lab_flags")
+  @@schema("lab")
+}
+
+// ══════════════════════════════════════════════════════════════
+// MODULE 6: MEDICAL IMAGE AI
+// ══════════════════════════════════════════════════════════════
+
+model MedicalImage {
+  id                   String   @id @default(uuid())
+  patientId            String   @map("patient_id")
+  uploadedByUser       String   @map("uploaded_by_user")
+  imageType            String   @map("image_type")
+  bodyPart             String?  @map("body_part")
+  fileName             String   @map("file_name")
+  filePath             String   @map("file_path")
+  mimeType             String   @map("mime_type")
+  fileSizeBytes        Int      @map("file_size_bytes")
+  studyDate            DateTime? @map("study_date")
+  notes                String?
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [id])
+  analysisResults ImageAnalysisResult[]
+
+  @@map("medical_images")
+  @@schema("imaging")
+}
+
+model ImageAnalysisResult {
+  id                    String   @id @default(uuid())
+  medicalImageId        String   @map("medical_image_id")
+  analysisType          String   @map("analysis_type")
+  suspiciousProbability Float    @map("suspicious_probability")
+  findings              Json
+  recommendations       String?
+  modelUsed             String   @map("model_used")
+  isConfirmedByDoctor   Boolean  @default(false) @map("is_confirmed_by_doctor")
+  confirmedByUser       String?  @map("confirmed_by_user")
+  confirmedAt           DateTime? @map("confirmed_at")
+  approvalId            String?  @map("approval_id")
+  approvalStatus        String?  @map("approval_status")
+  createdAt             DateTime @default(now()) @map("created_at")
+
+  medicalImage MedicalImage @relation(fields: [medicalImageId], references: [id])
+
+  @@map("image_analysis_results")
+  @@schema("imaging")
+}
+
+// ══════════════════════════════════════════════════════════════
+// MODULE 7: BILLING & CLAIMS
+// ══════════════════════════════════════════════════════════════
+
+model Invoice {
+  id              String    @id @default(uuid())
+  patientId       String    @map("patient_id")
+  createdByUser   String    @map("created_by_user")
+  lineItems       Json      @map("line_items")
+  subtotal        Float
+  taxAmount       Float     @default(0) @map("tax_amount")
+  totalAmount     Float     @map("total_amount")
+  currency        String    @default("USD")
+  status          String    @default("DRAFT")
+  isManualOverride Boolean  @default(false) @map("is_manual_override")
+  overrideReason  String?   @map("override_reason")
+  approvalId      String?   @map("approval_id")
+  approvalStatus  String?   @map("approval_status")
+  dueDate         DateTime? @map("due_date")
+  paidAt          DateTime? @map("paid_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  patient    Patient     @relation(fields: [patientId], references: [id])
+  payments   Payment[]
+  claims     ClaimSubmission[]
+
+  @@map("invoices")
+  @@schema("billing")
+}
+
+model ClaimSubmission {
+  id             String    @id @default(uuid())
+  invoiceId      String    @map("invoice_id")
+  submittedByUser String   @map("submitted_by_user")
+  claimNumber    String?   @map("claim_number")
+  insuranceProvider String @map("insurance_provider")
+  status         String    @default("SUBMITTED")
+  submittedAt    DateTime  @map("submitted_at")
+  responseAt     DateTime? @map("response_at")
+  responseCode   String?   @map("response_code")
+  paidAmount     Float?    @map("paid_amount")
+  denialReason   String?   @map("denial_reason")
+  approvalId     String?   @map("approval_id")
+  approvalStatus String?   @map("approval_status")
+  isResubmission Boolean   @default(false) @map("is_resubmission")
+  parentClaimId  String?   @map("parent_claim_id")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  invoice    Invoice    @relation(fields: [invoiceId], references: [id])
+  denialLogs DenialLog[]
+
+  @@map("claim_submissions")
+  @@schema("billing")
+}
+
+model Payment {
+  id            String   @id @default(uuid())
+  invoiceId     String   @map("invoice_id")
+  amount        Float
+  method        String
+  reference     String?
+  paidAt        DateTime @map("paid_at")
+  recordedByUser String  @map("recorded_by_user")
+  notes         String?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@map("payments")
+  @@schema("billing")
+}
+
+model DenialLog {
+  id             String   @id @default(uuid())
+  claimId        String   @map("claim_id")
+  denialCode     String   @map("denial_code")
+  denialReason   String   @map("denial_reason")
+  appealDeadline DateTime? @map("appeal_deadline")
+  appealStatus   String?  @map("appeal_status")
+  notes          String?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  claim ClaimSubmission @relation(fields: [claimId], references: [id])
+
+  @@map("denial_logs")
+  @@schema("billing")
+}
+
+// ══════════════════════════════════════════════════════════════
+// MODULE 8: HIGH-RISK ALERT ENGINE
+// ══════════════════════════════════════════════════════════════
+
+model RiskScore {
+  id          String   @id @default(uuid())
+  patientId   String   @map("patient_id")
+  score       Float
+  category    String
+  factors     Json
+  computedAt  DateTime @default(now()) @map("computed_at")
+  modelUsed   String   @map("model_used")
+  approvalId  String?  @map("approval_id")
+
+  patient Patient @relation(fields: [patientId], references: [id])
+  alerts  Alert[]
+
+  @@map("risk_scores")
+  @@schema("alerts")
+}
+
+model Alert {
+  id           String    @id @default(uuid())
+  patientId    String    @map("patient_id")
+  riskScoreId  String?   @map("risk_score_id")
+  alertType    String    @map("alert_type")
+  severity     String
+  title        String
+  description  String
+  metadata     Json?
+  approvalId   String?   @map("approval_id")
+  approvalStatus String? @map("approval_status")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  riskScore   RiskScore?  @relation(fields: [riskScoreId], references: [id])
+  alertStatus AlertStatus[]
+
+  @@map("alerts")
+  @@schema("alerts")
+}
+
+model AlertStatus {
+  id            String    @id @default(uuid())
+  alertId       String    @map("alert_id")
+  status        String
+  updatedByUser String    @map("updated_by_user")
+  notes         String?
+  updatedAt     DateTime  @default(now()) @map("updated_at")
+
+  alert Alert @relation(fields: [alertId], references: [id])
+
+  @@map("alert_status")
+  @@schema("alerts")
+}
+
+// ══════════════════════════════════════════════════════════════
+// MODULE 9: RAG KNOWLEDGE ASSISTANT
+// ══════════════════════════════════════════════════════════════
+
+model GuidelineDocument {
+  id              String   @id @default(uuid())
+  title           String
+  source          String
+  category        String
+  version         String?
+  publishedAt     DateTime? @map("published_at")
+  uploadedByUser  String   @map("uploaded_by_user")
+  filePath        String?  @map("file_path")
+  contentText     String?  @map("content_text")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  embeddings VectorEmbedding[]
+
+  @@map("guideline_documents")
+  @@schema("rag")
+}
+
+model VectorEmbedding {
+  id             String   @id @default(uuid())
+  documentId     String   @map("document_id")
+  chunkIndex     Int      @map("chunk_index")
+  chunkText      String   @map("chunk_text")
+  embedding      String   @default("")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  document GuidelineDocument @relation(fields: [documentId], references: [id])
+
+  @@map("vector_embeddings")
+  @@schema("rag")
+}
+
+model RagQueryLog {
+  id            String   @id @default(uuid())
+  queriedByUser String   @map("queried_by_user")
+  query         String
+  response      String
+  citations     Json
+  modelUsed     String   @map("model_used")
+  latencyMs     Int      @map("latency_ms")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@map("rag_query_logs")
+  @@schema("rag")
+}

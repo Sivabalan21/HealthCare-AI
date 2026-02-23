@@ -1,0 +1,66 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["multiSchema"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["notifications"]
+}
+
+model NotificationTemplate {
+  id        String   @id @default(uuid())
+  name      String   @unique
+  type      String
+  subject   String?
+  body      String
+  variables Json?
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  notifications Notification[]
+
+  @@map("notification_templates")
+  @@schema("notifications")
+}
+
+model Notification {
+  id           String    @id @default(uuid())
+  userId       String    @map("user_id")
+  templateId   String?   @map("template_id")
+  type         String
+  channel      String    @default("IN_APP")
+  title        String
+  body         String
+  metadata     Json?
+  isRead       Boolean   @default(false) @map("is_read")
+  readAt       DateTime? @map("read_at")
+  priority     String    @default("NORMAL")
+  scheduledAt  DateTime? @map("scheduled_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  template     NotificationTemplate? @relation(fields: [templateId], references: [id])
+  deliveryLogs NotificationDeliveryLog[]
+
+  @@map("notifications")
+  @@schema("notifications")
+}
+
+model NotificationDeliveryLog {
+  id             String    @id @default(uuid())
+  notificationId String    @map("notification_id")
+  channel        String
+  status         String    @default("PENDING")
+  attemptCount   Int       @default(0) @map("attempt_count")
+  lastAttemptAt  DateTime? @map("last_attempt_at")
+  deliveredAt    DateTime? @map("delivered_at")
+  errorMessage   String?   @map("error_message")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  notification Notification @relation(fields: [notificationId], references: [id])
+
+  @@map("notification_delivery_logs")
+  @@schema("notifications")
+}

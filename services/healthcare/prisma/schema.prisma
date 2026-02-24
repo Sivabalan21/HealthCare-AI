@@ -41,7 +41,10 @@ model Patient {
   appointments     Appointment[]
   consultations    Consultation[]
   labResults       LabResult[]
+  labReports       LabReport[]
+  labResultItems   LabResultItem[]
   medicalImages    MedicalImage[]
+  radiologyStudies RadiologyStudy[]
   invoices         Invoice[]
   riskScores       RiskScore[]
 
@@ -271,6 +274,7 @@ model ClinicalNote {
   plan            String?
   rawTranscript   String?  @map("raw_transcript")
   transcriptionSource String? @map("transcription_source")
+  doctorNotes     String?  @map("doctor_notes")
   isConfirmedByDoctor Boolean @default(false) @map("is_confirmed_by_doctor")
   confirmedAt     DateTime? @map("confirmed_at")
   confirmedByUser String?  @map("confirmed_by_user")
@@ -351,8 +355,95 @@ model AiRecommendationLog {
 }
 
 // ══════════════════════════════════════════════════════════════
-// MODULE 5: LAB INTEGRATION
+// MODULE 5: LAB INTEGRATION — V2
 // ══════════════════════════════════════════════════════════════
+
+// Lab Test Master Catalog
+model LabTestCatalog {
+  id           String   @id @default(uuid())
+  testCode     String   @unique @map("test_code")
+  testName     String   @map("test_name")
+  category     String                               // CBC | Lipid Panel | Renal | LFT | Thyroid | Metabolic | Electrolytes | Cardiac | Coagulation
+  unit         String?
+  normalMin    Float?   @map("normal_min")
+  normalMax    Float?   @map("normal_max")
+  criticalMin  Float?   @map("critical_min")
+  criticalMax  Float?   @map("critical_max")
+  loincCode    String?  @map("loinc_code")
+  description  String?
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  resultItems LabResultItem[]
+
+  @@map("lab_test_catalog")
+  @@schema("lab")
+}
+
+// Lab Report — one uploaded PDF/image per lab visit
+model LabReport {
+  id                   String    @id @default(uuid())
+  patientId            String    @map("patient_id")
+  orderedByUser        String    @map("ordered_by_user")
+  consultationId       String?   @map("consultation_id")
+  reportDate           DateTime  @default(now()) @map("report_date")
+  status               String    @default("PENDING_REVIEW") @map("status")
+  fileName             String    @map("file_name")
+  filePath             String    @map("file_path")
+  mimeType             String    @map("mime_type")
+  fileSizeBytes        Int       @map("file_size_bytes")
+  storageType          String    @default("local") @map("storage_type")
+  storageUrl           String?   @map("storage_url")
+  extractionStatus     String    @default("PENDING") @map("extraction_status")
+  extractionModel      String?   @map("extraction_model")
+  extractionRaw        String?   @map("extraction_raw")
+  extractionError      String?   @map("extraction_error")
+  extractionConfidence Float?    @map("extraction_confidence")
+  confirmedByUser      String?   @map("confirmed_by_user")
+  confirmedAt          DateTime? @map("confirmed_at")
+  notes                String?
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  patient     Patient         @relation(fields: [patientId], references: [id])
+  resultItems LabResultItem[]
+
+  @@map("lab_reports")
+  @@schema("lab")
+}
+
+// Structured individual test results linked to a report
+model LabResultItem {
+  id             String    @id @default(uuid())
+  labReportId    String    @map("lab_report_id")
+  patientId      String    @map("patient_id")
+  catalogTestId  String?   @map("catalog_test_id")
+  testName       String    @map("test_name")
+  valueText      String    @map("value_text")
+  valueNumeric   Float?    @map("value_numeric")
+  unit           String?
+  normalRange    String?   @map("normal_range")
+  normalMin      Float?    @map("normal_min")
+  normalMax      Float?    @map("normal_max")
+  severity       String    @default("NORMAL")
+  abnormalFlag   String?   @map("abnormal_flag")
+  isAiExtracted  Boolean   @default(true) @map("is_ai_extracted")
+  aiConfidence   Float?    @map("ai_confidence")
+  isReviewed     Boolean   @default(false) @map("is_reviewed")
+  reviewNote     String?   @map("review_note")
+  reviewedBy     String?   @map("reviewed_by")
+  reviewedAt     DateTime? @map("reviewed_at")
+  loincCode      String?   @map("loinc_code")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  labReport   LabReport        @relation(fields: [labReportId], references: [id], onDelete: Cascade)
+  patient     Patient          @relation(fields: [patientId], references: [id])
+  catalog     LabTestCatalog?  @relation(fields: [catalogTestId], references: [id])
+
+  @@map("lab_result_items")
+  @@schema("lab")
+}
 
 model AbnormalThresholdConfig {
   id          String   @id @default(uuid())
@@ -410,8 +501,91 @@ model LabFlag {
 }
 
 // ══════════════════════════════════════════════════════════════
-// MODULE 6: MEDICAL IMAGE AI
+// MODULE 6: MEDICAL IMAGING — V2
 // ══════════════════════════════════════════════════════════════
+
+// Radiology Study — one patient imaging encounter
+model RadiologyStudy {
+  id                  String    @id @default(uuid())
+  patientId           String    @map("patient_id")
+  orderedByUser       String    @map("ordered_by_user")
+  modality            String                             // XRAY | MRI | CT | PET | MAMMOGRAM | ULTRASOUND | OTHER
+  bodyRegion          String?   @map("body_region")
+  clinicalIndication  String?   @map("clinical_indication")
+  studyDate           DateTime? @map("study_date")
+  accessionNumber     String?   @map("accession_number")
+  referringPhysician  String?   @map("referring_physician")
+  radiologistUserId   String?   @map("radiologist_user_id")
+  status              String    @default("UPLOADED")
+  priority            String    @default("ROUTINE")
+  notes               String?
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  patient     Patient               @relation(fields: [patientId], references: [id])
+  files       StudyFile[]
+  extractions RadiologyExtraction[]
+
+  @@map("radiology_studies")
+  @@schema("imaging")
+}
+
+// Individual files attached to a study (images + report PDFs)
+model StudyFile {
+  id             String   @id @default(uuid())
+  studyId        String   @map("study_id")
+  fileRole       String   @map("file_role")              // IMAGE | RADIOLOGY_REPORT | DICOM | OTHER
+  fileName       String   @map("file_name")
+  filePath       String   @map("file_path")
+  mimeType       String   @map("mime_type")
+  fileSizeBytes  Int      @map("file_size_bytes")
+  storageType    String   @default("local") @map("storage_type")
+  storageUrl     String?  @map("storage_url")
+  sequenceNumber Int      @default(1) @map("sequence_number")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  study       RadiologyStudy        @relation(fields: [studyId], references: [id], onDelete: Cascade)
+  extractions RadiologyExtraction[]
+
+  @@map("study_files")
+  @@schema("imaging")
+}
+
+// AI extraction from radiology report text
+model RadiologyExtraction {
+  id                    String    @id @default(uuid())
+  studyId               String    @map("study_id")
+  reportFileId          String?   @map("report_file_id")
+  extractionStatus      String    @default("PENDING") @map("extraction_status")
+  modelUsed             String?   @map("model_used")
+  extractionSource      String    @default("REPORT_TEXT") @map("extraction_source")
+  findings              String?
+  impression            String?
+  measurements          Json?
+  followUp              String?   @map("follow_up")
+  technique             String?
+  comparison            String?
+  criticalFindings      String?   @map("critical_findings")
+  suspiciousProbability Float?    @map("suspicious_probability")
+  riskLevel             String?   @map("risk_level")
+  confidenceScore       Float?    @map("confidence_score")
+  rawExtraction         String?   @map("raw_extraction")
+  extractionError       String?   @map("extraction_error")
+  processingMs          Int?      @map("processing_ms")
+  isConfirmed           Boolean   @default(false) @map("is_confirmed")
+  confirmedByUser       String?   @map("confirmed_by_user")
+  confirmedAt           DateTime? @map("confirmed_at")
+  radiologistOverride   String?   @map("radiologist_override")
+  radiologistNotes      String?   @map("radiologist_notes")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  study      RadiologyStudy @relation(fields: [studyId], references: [id], onDelete: Cascade)
+  reportFile StudyFile?     @relation(fields: [reportFileId], references: [id])
+
+  @@map("radiology_extractions")
+  @@schema("imaging")
+}
 
 model MedicalImage {
   id                   String   @id @default(uuid())
@@ -627,7 +801,7 @@ model VectorEmbedding {
   documentId     String   @map("document_id")
   chunkIndex     Int      @map("chunk_index")
   chunkText      String   @map("chunk_text")
-  embedding      String   @default("")
+  embedding      Unsupported("vector(1536)")
   createdAt      DateTime @default(now()) @map("created_at")
 
   document GuidelineDocument @relation(fields: [documentId], references: [id])

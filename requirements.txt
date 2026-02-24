@@ -94,3 +94,4 @@ wadler_lindig==0.1.7
 win32_setctime==1.2.0
 yarl==1.22.0
 zipp==3.23.0
+pdfminer.six==20231228

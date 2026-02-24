@@ -16,7 +16,7 @@ import AppointmentCreatePage from './pages/appointments/AppointmentCreatePage';
 import ClinicalNotesPage from './pages/clinical/ClinicalNotesPage';
 import ConsultationPage from './pages/clinical/ConsultationPage';
 import LabResultsPage from './pages/lab/LabResultsPage';
-import LabSubmitPage from './pages/lab/LabSubmitPage';
+import LabUploadPage from './pages/lab/LabUploadPage';
 import ImagingPage from './pages/imaging/ImagingPage';
 import ImagingUploadPage from './pages/imaging/ImagingUploadPage';
 import BillingPage from './pages/billing/BillingPage';
@@ -59,7 +59,8 @@ function AppRoutes() {
 
         {/* Lab Module */}
         <Route path="lab" element={<ProtectedRoute allowedRoles={['Admin', 'Doctor', 'Senior Doctor', 'Nurse', 'Radiologist']}><LabResultsPage /></ProtectedRoute>} />
-        <Route path="lab/submit" element={<ProtectedRoute allowedRoles={['Admin', 'Doctor', 'Senior Doctor', 'Nurse']}><LabSubmitPage /></ProtectedRoute>} />
+        <Route path="lab/upload" element={<ProtectedRoute allowedRoles={['Admin', 'Doctor', 'Senior Doctor', 'Nurse']}><LabUploadPage /></ProtectedRoute>} />
+        <Route path="lab/submit" element={<ProtectedRoute allowedRoles={['Admin', 'Doctor', 'Senior Doctor', 'Nurse']}><LabUploadPage /></ProtectedRoute>} />
 
         {/* Imaging Module */}
         <Route path="imaging" element={<ProtectedRoute allowedRoles={['Admin', 'Doctor', 'Senior Doctor', 'Nurse', 'Radiologist']}><ImagingPage /></ProtectedRoute>} />

@@ -21,7 +21,7 @@ import base64
 import json
 import time
 from contextlib import asynccontextmanager
-from typing import Optional, Any, Dict
+from typing import Optional, Any, Dict, List
 
 import httpx
 from dotenv import load_dotenv
@@ -160,6 +160,20 @@ class ImageAnalysisRequest(BaseModel):
 class PatientRiskRequest(BaseModel):
     patient_data: Dict[str, Any]
 
+class LabExtractionRequest(BaseModel):
+    report_text: str                    # text extracted from PDF or typed
+    catalog: List[Dict[str, Any]] = []  # available test catalog for matching
+    offline_mode: bool = False
+
+class ImagingReportExtractionRequest(BaseModel):
+    report_text: str                    # text from radiology report PDF
+    modality: str = "XRAY"              # XRAY | MRI | CT | PET | MAMMOGRAM
+    body_region: Optional[str] = None
+    offline_mode: bool = False
+
+class PDFTextRequest(BaseModel):
+    pdf_base64: str                     # base64-encoded PDF bytes
+
 class RAGQueryRequest(BaseModel):
     query: str
     top_k: int = 5
@@ -185,16 +199,15 @@ async def call_ai(prompt: str, system_prompt: str = None, timeout: int = 60):
 
 
 async def call_ai_vision(image_base64: str, prompt: str, timeout: int = 120):
-    """
-    Route image tasks. ONLY MedGemma actually sees pixels.
-    All other providers are text-only — raises error instead of hallucinating.
-    """
     if EFFECTIVE_PROVIDER == "medgemma":
         return await _medgemma_vision(image_base64, prompt, timeout)
-    raise NotImplementedError(
-        f"Provider '{EFFECTIVE_PROVIDER}' cannot analyze images. "
-        "Set AI_PROVIDER=medgemma for real medical image analysis."
-    )
+    elif EFFECTIVE_PROVIDER == "groq":
+        return await _groq_vision(image_base64, prompt, timeout)
+    else:
+        raise NotImplementedError(
+            f"Provider '{EFFECTIVE_PROVIDER}' cannot analyze images. "
+            "Set AI_PROVIDER=medgemma or Groq image-capable model for real analysis."
+        )
 
 
 # ── Groq ───────────────────────────────────────────────────────────────────────
@@ -203,6 +216,7 @@ async def _groq(prompt, system_prompt=None, timeout=60):
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
     messages.append({"role": "user", "content": prompt})
+    print("Success, it's coming here")
     async with httpx.AsyncClient(timeout=timeout) as client:
         r = await client.post(
             "https://api.groq.com/openai/v1/chat/completions",
@@ -214,6 +228,44 @@ async def _groq(prompt, system_prompt=None, timeout=60):
         r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"], f"groq/{GROQ_MODEL}"
 
+async def _groq_vision(image_base64: str, prompt: str, timeout: int = 120):
+    import base64
+    from groq import Groq
+    import os
+    import asyncio
+
+    client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"}} 
+            ],
+        }
+    ]
+
+    loop = asyncio.get_running_loop()
+
+    def call_sync():
+        try:
+            return client.chat.completions.create(
+                messages=messages,
+                model="meta-llama/llama-4-scout-17b-16e-instruct",  # image-to-text capable llava-v1.5-7b
+                timeout=timeout
+            )
+        except Exception as e:
+            print(f"Groq API synchronous call failed: {e}")
+            raise
+
+    print("Calling Groq API...")
+    chat_completion = await loop.run_in_executor(None, call_sync)
+    print("Groq API call completed!")
+
+    content = chat_completion.choices[0].message.content
+    print("Response:", content)
+
+    return content, "groq-vision/llava-v1.5-7b-4096-preview"
 
 # ── Anthropic ──────────────────────────────────────────────────────────────────
 async def _anthropic(prompt, system_prompt=None, timeout=60):
@@ -503,9 +555,7 @@ async def transcribe(request: TranscribeRequest):
                 r.raise_for_status()
                 transcript = r.json().get("text", "")
                 source = "elevenlabs"
-                print("It's using eleven labs")
         else:
-            print("My dummy AI is called")
             transcript, source = await call_ai(
                 "Generate a realistic SOAP note transcript for a clinical consultation.",
                 system_prompt="You are a medical transcription assistant. Generate realistic, detailed clinical notes in SOAP format.",
@@ -797,6 +847,283 @@ async def embed_document(request: EmbedDocumentRequest):
     except Exception as e:
         return {"message": f"Embedding failed: {str(e)}", "chunks": 0}
     return {"message": "Document embedded.", "chunks": stored, "documentId": request.documentId}
+
+
+
+# ── PDF Text Extraction ────────────────────────────────────────────────────────
+@app.post("/api/extract-pdf-text")
+async def extract_pdf_text(request: PDFTextRequest):
+    """
+    Extract text from a base64-encoded PDF.
+    Uses pdfminer.six (pure Python, no poppler needed).
+    Returns plain text that can then be sent to lab/imaging extraction endpoints.
+    """
+    try:
+        import io
+        from pdfminer.high_level import extract_text as pdf_extract_text
+        pdf_bytes = base64.b64decode(request.pdf_base64)
+        text = pdf_extract_text(io.BytesIO(pdf_bytes))
+        text = text.strip()
+        if not text:
+            return {"text": "", "page_count": 0, "warning": "No extractable text found. PDF may be scanned/image-based."}
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        return {"text": text, "lines": lines, "char_count": len(text)}
+    except ImportError:
+        return {"text": "", "error": "pdfminer.six not installed. Run: pip install pdfminer.six --break-system-packages"}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"PDF text extraction failed: {str(e)}")
+
+
+# ── Lab Report Extraction ──────────────────────────────────────────────────────
+# Decision matrix for which model to use:
+#   OFFLINE_MODE=true  → local Ollama (OLLAMA_MODEL, e.g. llama3.2:3b)
+#   OFFLINE_MODE=false, AI_PROVIDER=medgemma → MedGemma 27B via HuggingFace (best accuracy)
+#   OFFLINE_MODE=false, other provider → that provider (groq/anthropic/gemini)
+@app.post("/api/extract-lab-report")
+async def extract_lab_report(request: LabExtractionRequest):
+    """
+    Extract structured lab results from report text.
+    Handles CBC, Lipid Panel, Renal, LFT, Thyroid, Metabolic, Electrolytes, Cardiac, Coagulation.
+
+    Example input:
+      "Hemoglobin: 9.2 g/dL (Ref: 12.0-17.5) [L]\\nWBC: 11.8 x10³/µL (Ref: 4.5-11.0) [H]"
+
+    Returns structured array of test results with abnormal flags detected.
+    """
+    start = time.time()
+
+    use_offline = request.offline_mode or OFFLINE_MODE
+
+    catalog_hint = ""
+    if request.catalog:
+        catalog_names = ", ".join([c.get("test_name", "") for c in request.catalog[:30]])
+        catalog_hint = f"\n\nAvailable test catalog (try to match extracted test names to these): {catalog_names}"
+
+    system_prompt = (
+        "You are a clinical laboratory data extraction AI. "
+        "Your job is to parse structured lab result data from raw report text with perfect accuracy. "
+        "Extract EVERY test result you find. Return valid JSON ONLY. No explanations."
+    )
+
+    prompt = f"""Extract all lab test results from this report text and return structured JSON.
+
+REPORT TEXT:
+{request.report_text[:4000]}
+{catalog_hint}
+
+Return JSON in this EXACT format:
+{{
+  "report_summary": "brief one-line summary e.g. CBC with 2 abnormal values",
+  "collection_date": "YYYY-MM-DD or null if not found",
+  "lab_name": "laboratory name or null",
+  "results": [
+    {{
+      "test_name": "Hemoglobin",
+      "value_text": "9.2",
+      "value_numeric": 9.2,
+      "unit": "g/dL",
+      "normal_range": "12.0-17.5",
+      "normal_min": 12.0,
+      "normal_max": 17.5,
+      "abnormal_flag": "L",
+      "severity": "ABNORMAL",
+      "loinc_code": "718-7",
+      "ai_confidence": 0.97
+    }}
+  ],
+  "overall_confidence": 0.0-1.0,
+  "notes": "any important observations e.g. haemolysed sample, fasting status"
+}}
+
+Rules for severity:
+- "NORMAL"   = within normal range
+- "ABNORMAL" = outside normal range but not critical
+- "CRITICAL" = life-threatening value (significantly outside range)
+
+Rules for abnormal_flag:
+- "H"  = high (above normal max)
+- "L"  = low (below normal min)
+- "HH" = critically high
+- "LL" = critically low
+- null = normal
+
+Extract EVERY row you find. Include non-numeric results (e.g. "Positive", "Negative") with value_numeric as null."""
+
+    try:
+        result, model_used = await call_ai(prompt, system_prompt=system_prompt, timeout=90)
+        data = parse_json_response(result)
+        results = data.get("results", [])
+
+        # Post-process: validate severity logic for numeric values
+        for r in results:
+            if r.get("value_numeric") is not None:
+                v = float(r["value_numeric"])
+                nmin = r.get("normal_min")
+                nmax = r.get("normal_max")
+                if nmin is not None and nmax is not None:
+                    spread = nmax - nmin
+                    if v < nmin:
+                        pct_below = (nmin - v) / spread if spread > 0 else 0
+                        r["severity"] = "CRITICAL" if pct_below > 0.5 else "ABNORMAL"
+                        r["abnormal_flag"] = "LL" if pct_below > 0.5 else "L"
+                    elif v > nmax:
+                        pct_above = (v - nmax) / spread if spread > 0 else 0
+                        r["severity"] = "CRITICAL" if pct_above > 0.5 else "ABNORMAL"
+                        r["abnormal_flag"] = "HH" if pct_above > 0.5 else "H"
+                    else:
+                        r["severity"] = "NORMAL"
+                        r["abnormal_flag"] = None
+
+        latency = int((time.time() - start) * 1000)
+        log_ai_call("/api/extract-lab-report", model_used, request.report_text[:200],
+                    f"{len(results)} results extracted", latency)
+
+        abnormal_count = sum(1 for r in results if r.get("severity") != "NORMAL")
+        critical_count = sum(1 for r in results if r.get("severity") == "CRITICAL")
+
+        return {
+            "results": results,
+            "result_count": len(results),
+            "abnormal_count": abnormal_count,
+            "critical_count": critical_count,
+            "report_summary": data.get("report_summary", ""),
+            "collection_date": data.get("collection_date"),
+            "lab_name": data.get("lab_name"),
+            "overall_confidence": data.get("overall_confidence", 0.8),
+            "notes": data.get("notes", ""),
+            "model_used": model_used,
+            "processing_ms": latency,
+            "disclaimer": "AI extraction requires physician review before clinical use.",
+        }
+    except Exception as e:
+        latency = int((time.time() - start) * 1000)
+        log_ai_call("/api/extract-lab-report", EFFECTIVE_PROVIDER,
+                    request.report_text[:200], None, latency, str(e))
+        raise HTTPException(status_code=502, detail=f"Lab extraction failed: {str(e)}")
+
+
+# ── Imaging Report Extraction ──────────────────────────────────────────────────
+# Architecture:
+#   Radiology REPORT text (PDF) → MedGemma 27B text / any LLM → structured JSON
+#   Raw IMAGE pixels            → MedGemma 4B vision ONLY (existing /api/analyze-image)
+#
+# This endpoint handles TEXT extraction from report PDFs only.
+# For actual image pixel analysis, continue using /api/analyze-image (MedGemma 4B).
+@app.post("/api/extract-imaging-report")
+async def extract_imaging_report(request: ImagingReportExtractionRequest):
+    """
+    Extract structured data from a radiology report text.
+
+    Input: report text (extracted from PDF via /api/extract-pdf-text)
+    Output: findings, impression, measurements, follow-up, risk level
+
+    This uses text LLM (MedGemma 27B preferred, any provider falls back).
+    It does NOT analyze image pixels — use /api/analyze-image for that.
+    """
+    start = time.time()
+
+    system_prompt = (
+        "You are a radiology AI assistant specializing in structured extraction from radiology reports. "
+        "Extract clinical information precisely and completely. "
+        "Return valid JSON ONLY. Never hallucinate findings not present in the text."
+    )
+
+    modality_context = {
+        "XRAY": "chest, bone, or organ X-ray",
+        "MRI": "magnetic resonance imaging",
+        "CT": "computed tomography scan",
+        "PET": "positron emission tomography",
+        "MAMMOGRAM": "breast mammography",
+        "ULTRASOUND": "ultrasound sonography",
+    }.get(request.modality, request.modality)
+
+    body_hint = f" of the {request.body_region}" if request.body_region else ""
+
+    prompt = f"""Extract structured information from this {modality_context}{body_hint} radiology report.
+
+RADIOLOGY REPORT TEXT:
+{request.report_text[:5000]}
+
+Return JSON in this EXACT format:
+{{
+  "technique": "imaging technique used (e.g. PA and lateral views, contrast-enhanced)",
+  "comparison": "comparison study if mentioned (e.g. compared to prior study dated X)",
+  "findings": "complete findings paragraph verbatim or closely paraphrased",
+  "impression": "radiologist impression/conclusion paragraph",
+  "critical_findings": "any STAT/urgent/critical findings, or null if none",
+  "measurements": [
+    {{
+      "structure": "anatomical structure",
+      "measurement": "value with unit",
+      "location": "location descriptor",
+      "significance": "normal|abnormal|critical"
+    }}
+  ],
+  "follow_up": "recommended follow-up actions or null",
+  "suspicious_probability": 0.0-1.0,
+  "risk_level": "LOW|MODERATE|HIGH|CRITICAL",
+  "confidence_score": 0.0-1.0,
+  "report_date": "YYYY-MM-DD or null",
+  "radiologist_name": "name if present or null",
+  "notes": "any additional observations"
+}}
+
+Suspicious probability guide:
+- 0.0–0.2 = normal study, no significant findings
+- 0.2–0.5 = minor/incidental findings, routine follow-up
+- 0.5–0.75 = abnormal, needs clinical correlation
+- 0.75–1.0 = significant pathology, urgent attention required
+
+Extract ALL measurements mentioned (size of lesions, organ dimensions, etc.)."""
+
+    try:
+        result, model_used = await call_ai(prompt, system_prompt=system_prompt, timeout=90)
+        data = parse_json_response(result)
+
+        # Ensure measurements is always a list
+        meas = data.get("measurements", [])
+        if not isinstance(meas, list):
+            meas = []
+
+        # Clamp probability
+        prob = float(data.get("suspicious_probability", 0.1))
+        prob = max(0.0, min(1.0, prob))
+
+        # Derive risk level if not provided
+        risk = data.get("risk_level", "LOW")
+        if risk not in ["LOW", "MODERATE", "HIGH", "CRITICAL"]:
+            if prob >= 0.75:    risk = "HIGH"
+            elif prob >= 0.5:   risk = "MODERATE"
+            elif prob >= 0.25:  risk = "LOW"
+            else:               risk = "LOW"
+
+        latency = int((time.time() - start) * 1000)
+        log_ai_call("/api/extract-imaging-report", model_used,
+                    request.report_text[:200], f"risk={risk} prob={prob:.2f}", latency)
+
+        return {
+            "technique": data.get("technique"),
+            "comparison": data.get("comparison"),
+            "findings": data.get("findings", ""),
+            "impression": data.get("impression", ""),
+            "critical_findings": data.get("critical_findings"),
+            "measurements": meas,
+            "follow_up": data.get("follow_up"),
+            "suspicious_probability": round(prob, 3),
+            "risk_level": risk,
+            "confidence_score": float(data.get("confidence_score", 0.8)),
+            "report_date": data.get("report_date"),
+            "radiologist_name": data.get("radiologist_name"),
+            "notes": data.get("notes", ""),
+            "model_used": model_used,
+            "processing_ms": latency,
+            "disclaimer": "AI extraction is assistive. Qualified radiologist must confirm all findings.",
+        }
+    except Exception as e:
+        latency = int((time.time() - start) * 1000)
+        log_ai_call("/api/extract-imaging-report", EFFECTIVE_PROVIDER,
+                    request.report_text[:200], None, latency, str(e))
+        raise HTTPException(status_code=502, detail=f"Imaging report extraction failed: {str(e)}")
 
 
 if __name__ == "__main__":

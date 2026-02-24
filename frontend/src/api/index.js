@@ -65,6 +65,7 @@ export const clinicalAPI = {
   listConsultations: async (params) => { const r = await hcClient.get('/clinical/consultations', { params }); return r.data; },
   getConsultation: async (id) => { const r = await hcClient.get(`/clinical/consultations/${id}`); return r.data; },
   saveNote: async (id, data) => { const r = await hcClient.post(`/clinical/consultations/${id}/notes`, data); return r.data; },
+  generateSummary: async (patientId) => { const r = await hcClient.get(`/clinical/summary/${patientId}`); return r.data; },
   transcribe: async (id, data) => { const r = await hcClient.post(`/clinical/consultations/${id}/notes/transcribe`, data); return r.data; },
   confirmNote: async (id) => { const r = await hcClient.post(`/clinical/consultations/${id}/notes/confirm`); return r.data; },
   suggestICD: async (id, clinicalText) => { const r = await hcClient.post(`/clinical/consultations/${id}/icd-suggest`, { clinicalText }); return r.data; },
@@ -74,24 +75,49 @@ export const clinicalAPI = {
 
 // ─── Lab API ───────────────────────────────────────────────────────────────
 export const labAPI = {
-  submit: async (data) => { const r = await hcClient.post('/lab/results', data); return r.data; },
-  list: async (params) => { const r = await hcClient.get('/lab/results', { params }); return r.data; },
-  get: async (id) => { const r = await hcClient.get(`/lab/results/${id}`); return r.data; },
-  listThresholds: async () => { const r = await hcClient.get('/lab/thresholds'); return r.data; },
-  upsertThreshold: async (data) => { const r = await hcClient.post('/lab/thresholds', data); return r.data; },
-  resolveFlag: async (id) => { const r = await hcClient.patch(`/lab/flags/${id}/resolve`); return r.data; },
+  // V2 — Catalog
+  listCatalog:     async (params)      => { const r = await hcClient.get('/lab/catalog', { params }); return r.data; },
+  listCategories:  async ()            => { const r = await hcClient.get('/lab/catalog/categories'); return r.data; },
+  upsertCatalog:   async (data)        => { const r = await hcClient.post('/lab/catalog', data); return r.data; },
+
+  // V2 — Reports
+  uploadReport:    async (formData)    => { const r = await hcClient.post('/lab/reports/upload', formData, { headers: { 'Content-Type': 'multipart/form-data' } }); return r.data; },
+  listReports:     async (params)      => { const r = await hcClient.get('/lab/reports', { params }); return r.data; },
+  getReport:       async (id)          => { const r = await hcClient.get(`/lab/reports/${id}`); return r.data; },
+  retryExtraction: async (id)          => { const r = await hcClient.post(`/lab/reports/${id}/retry-extraction`); return r.data; },
+  confirmReport:   async (id)          => { const r = await hcClient.post(`/lab/reports/${id}/confirm`); return r.data; },
+
+  // V2 — Result Items
+  addItem:         async (reportId, data)           => { const r = await hcClient.post(`/lab/reports/${reportId}/items`, data); return r.data; },
+  reviewItem:      async (reportId, itemId, data)   => { const r = await hcClient.patch(`/lab/reports/${reportId}/items/${itemId}`, data); return r.data; },
+  deleteItem:      async (reportId, itemId)         => { const r = await hcClient.delete(`/lab/reports/${reportId}/items/${itemId}`); return r.data; },
+
+  // Legacy
+  submit:          async (data)        => { const r = await hcClient.post('/lab/results', data); return r.data; },
+  list:            async (params)      => { const r = await hcClient.get('/lab/results', { params }); return r.data; },
+  get:             async (id)          => { const r = await hcClient.get(`/lab/results/${id}`); return r.data; },
+  listThresholds:  async ()            => { const r = await hcClient.get('/lab/thresholds'); return r.data; },
+  upsertThreshold: async (data)        => { const r = await hcClient.post('/lab/thresholds', data); return r.data; },
+  resolveFlag:     async (id)          => { const r = await hcClient.patch(`/lab/flags/${id}/resolve`); return r.data; },
 };
 
 // ─── Imaging API ───────────────────────────────────────────────────────────
 export const imagingAPI = {
-  upload: async (formData) => {
-    const r = await hcClient.post('/imaging/upload', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
-    return r.data;
-  },
-  list: async (params) => { const r = await hcClient.get('/imaging/images', { params }); return r.data; },
-  get: async (id) => { const r = await hcClient.get(`/imaging/images/${id}`); return r.data; },
-  analyze: async (id) => { const r = await hcClient.post(`/imaging/images/${id}/analyze`); return r.data; },
-  confirm: async (id) => { const r = await hcClient.post(`/imaging/analysis/${id}/confirm`); return r.data; },
+  // V2 — Studies
+  createStudy:       async (formData)    => { const r = await hcClient.post('/imaging/studies', formData, { headers: { 'Content-Type': 'multipart/form-data' } }); return r.data; },
+  listStudies:       async (params)      => { const r = await hcClient.get('/imaging/studies', { params }); return r.data; },
+  getStudy:          async (id)          => { const r = await hcClient.get(`/imaging/studies/${id}`); return r.data; },
+  attachReport:      async (id, formData) => { const r = await hcClient.post(`/imaging/studies/${id}/attach-report`, formData, { headers: { 'Content-Type': 'multipart/form-data' } }); return r.data; },
+  retryExtraction:   async (id)          => { const r = await hcClient.post(`/imaging/studies/${id}/retry-extraction`); return r.data; },
+  analyzeImage:      async (id)          => { const r = await hcClient.post(`/imaging/studies/${id}/analyze-image`); return r.data; },
+  confirmExtraction: async (id, data)    => { const r = await hcClient.patch(`/imaging/extractions/${id}/confirm`, data); return r.data; },
+
+  // Legacy
+  upload:  async (formData)  => { const r = await hcClient.post('/imaging/upload', formData, { headers: { 'Content-Type': 'multipart/form-data' } }); return r.data; },
+  list:    async (params)    => { const r = await hcClient.get('/imaging/images', { params }); return r.data; },
+  get:     async (id)        => { const r = await hcClient.get(`/imaging/images/${id}`); return r.data; },
+  analyze: async (id)        => { const r = await hcClient.post(`/imaging/images/${id}/analyze`); return r.data; },
+  confirm: async (id)        => { const r = await hcClient.post(`/imaging/analysis/${id}/confirm`); return r.data; },
 };
 
 // ─── Billing API ───────────────────────────────────────────────────────────

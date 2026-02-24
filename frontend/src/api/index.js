@@ -53,6 +53,10 @@ export const appointmentAPI = {
   getSlots: async (params) => { const r = await hcClient.get('/appointments/slots', { params }); return r.data; },
   createSlot: async (data) => { const r = await hcClient.post('/appointments/slots', data); return r.data; },
   addToWaitlist: async (data) => { const r = await hcClient.post('/appointments/waitlist', data); return r.data; },
+  // Smart scheduling
+  listDoctors: async (params) => { const r = await hcClient.get('/appointments/doctors', { params }); return r.data; },
+  getDoctorSlots: async (doctorUserId, date) => { const r = await hcClient.get(`/appointments/doctors/${doctorUserId}/slots`, { params: { date } }); return r.data; },
+  recommendDoctors: async (data) => { const r = await hcClient.post('/appointments/recommend-doctors', data); return r.data; },
 };
 
 // ─── Clinical API ──────────────────────────────────────────────────────────
@@ -133,10 +137,20 @@ export const notificationsAPI = {
 
 // ─── Users API ─────────────────────────────────────────────────────────────
 export const usersAPI = {
-  list: async (params) => { const r = await authClient.get('/api/users', { params }); return r.data; },
-  get: async (id) => { const r = await authClient.get(`/api/users/${id}`); return r.data; },
-  update: async (id, data) => { const r = await authClient.patch(`/api/users/${id}`, data); return r.data; },
-  unlock: async (id) => { const r = await authClient.post(`/api/users/${id}/unlock`); return r.data; },
-  getAuditLogs: async (params) => { const r = await authClient.get('/api/users/audit-logs', { params }); return r.data; },
-  listRoles: async () => { const r = await authClient.get('/api/roles'); return r.data; },
+  list: async (params) => { const r = await authClient.get('/users', { params }); return r.data; },
+  get: async (id) => { const r = await authClient.get(`/users/${id}`); return r.data; },
+  create: async (data) => { const r = await authClient.post('/users', data); return r.data; },
+  update: async (id, data) => { const r = await authClient.patch(`/users/${id}`, data); return r.data; },
+  unlock: async (id) => { const r = await authClient.post(`/users/${id}/unlock`); return r.data; },
+  getAuditLogs: async (params) => { const r = await authClient.get('/users/audit-logs', { params }); return r.data; },
+  listRoles: async () => { const r = await authClient.get('/roles'); return r.data; },
+};
+
+// ─── Doctors API ───────────────────────────────────────────────────────────
+export const doctorsAPI = {
+  list: async (params) => { const r = await authClient.get('/doctors', { params }); return r.data; },
+  get: async (userId) => { const r = await authClient.get(`/doctors/${userId}`); return r.data; },
+  upsertProfile: async (userId, data) => { const r = await authClient.put(`/doctors/${userId}/profile`, data); return r.data; },
+  getAvailability: async (userId) => { const r = await authClient.get(`/doctors/${userId}/availability`); return r.data; },
+  setAvailability: async (userId, data) => { const r = await authClient.put(`/doctors/${userId}/availability`, data); return r.data; },
 };

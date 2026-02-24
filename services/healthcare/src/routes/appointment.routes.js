@@ -8,10 +8,25 @@ const {
   createAppointment, listAppointments, getAppointment,
   rescheduleAppointment, cancelAppointment, recordAttendance,
   createTimeSlot, getTimeSlots, addToWaitlist,
+  listDoctorsForBooking, getDoctorSlots, recommendDoctors,
 } = require('../controllers/appointment.controller');
 
 const router = express.Router();
 
+// ── Doctor listing & smart scheduling ────────────────────────────────────────
+router.get('/doctors', requireAnyRole('Admin', 'Doctor', 'Senior Doctor', 'Nurse'), listDoctorsForBooking);
+
+router.get('/doctors/:doctorUserId/slots', requireAnyRole('Admin', 'Doctor', 'Senior Doctor', 'Nurse'), [
+  param('doctorUserId').notEmpty(),
+  query('date').matches(/^\d{4}-\d{2}-\d{2}$/).withMessage('date must be YYYY-MM-DD'),
+], validate, getDoctorSlots);
+
+router.post('/recommend-doctors', requireAnyRole('Admin', 'Doctor', 'Senior Doctor', 'Nurse'), [
+  body('reason').optional().trim(),
+  body('patientId').optional().isUUID(),
+], validate, recommendDoctors);
+
+// ── Slots (manual) ────────────────────────────────────────────────────────────
 router.post('/slots', requireAnyRole('Admin', 'Doctor', 'Senior Doctor'), [
   body('doctorUserId').notEmpty().withMessage('Doctor user ID required'),
   body('date').isISO8601().withMessage('Valid date required'),

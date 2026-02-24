@@ -1,8 +1,41 @@
 'use strict';
 
+const bcrypt = require('bcryptjs');
 const { prisma } = require('../utils/prisma');
 const { AppError } = require('../middleware/errorHandler');
 const logger = require('../utils/logger');
+
+/**
+ * POST /api/users — Create a new user (Admin only)
+ */
+async function createUser(req, res) {
+  const { email, password, firstName, lastName, roleNames } = req.body;
+
+  const existing = await prisma.user.findUnique({ where: { email } });
+  if (existing) throw new AppError('Email already registered.', 409, 'EMAIL_EXISTS');
+
+  const passwordHash = await bcrypt.hash(password || 'ChangeMe@123', 12);
+
+  const roles = roleNames?.length
+    ? await prisma.role.findMany({ where: { name: { in: roleNames } } })
+    : [await prisma.role.findUnique({ where: { name: 'Nurse' } })].filter(Boolean);
+
+  const user = await prisma.user.create({
+    data: {
+      email, passwordHash, firstName, lastName,
+      userRoles: { create: roles.map((r) => ({ roleId: r.id })) },
+    },
+    include: { userRoles: { include: { role: true } } },
+  });
+
+  logger.info('User created by admin', { createdBy: req.user.userId, newUser: user.id });
+  return res.status(201).json({
+    id: user.id, email: user.email,
+    firstName: user.firstName, lastName: user.lastName,
+    roles: user.userRoles.map((ur) => ur.role.name),
+    message: 'User created successfully.',
+  });
+}
 
 /**
  * GET /api/users - List all users (Admin only)
@@ -175,4 +208,4 @@ async function getAuditLogs(req, res) {
   });
 }
 
-module.exports = { listUsers, getUser, updateUser, unlockUser, getAuditLogs };
+module.exports = { createUser, listUsers, getUser, updateUser, unlockUser, getAuditLogs };

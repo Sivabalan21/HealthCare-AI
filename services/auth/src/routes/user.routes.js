@@ -4,11 +4,19 @@ const express = require('express');
 const { body, param, query } = require('express-validator');
 const { validate } = require('../middleware/validate');
 const { authenticate, requireAdmin } = require('../middleware/auth.middleware');
-const { listUsers, getUser, updateUser, unlockUser, getAuditLogs } = require('../controllers/user.controller');
+const { createUser, listUsers, getUser, updateUser, unlockUser, getAuditLogs } = require('../controllers/user.controller');
 
 const router = express.Router();
 
 router.use(authenticate);
+
+router.post('/', requireAdmin, [
+  body('email').isEmail().withMessage('Valid email required'),
+  body('firstName').trim().notEmpty().withMessage('First name required'),
+  body('lastName').trim().notEmpty().withMessage('Last name required'),
+  body('password').optional().isLength({ min: 8 }).withMessage('Password must be at least 8 characters'),
+  body('roleNames').optional().isArray(),
+], validate, createUser);
 
 router.get('/', requireAdmin, [
   query('page').optional().isInt({ min: 1 }),

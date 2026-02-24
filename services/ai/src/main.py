@@ -1,40 +1,76 @@
 """
-Healthcare AI Service - FastAPI
-Handles: Transcription (ElevenLabs/Ollama), ICD Suggestion, No-Show Risk,
-         Medical Image Analysis, Patient Risk Scoring, RAG Queries
+Healthcare AI Service
+=====================
+Simple rule:
+  OFFLINE_MODE=true  → everything runs via local Ollama (MedGemma or llama)
+  OFFLINE_MODE=false → everything runs via cloud API (set AI_PROVIDER)
+
+AI_PROVIDER options (when OFFLINE_MODE=false):
+  groq      → Groq Cloud, free, fast
+  anthropic → Anthropic Claude, paid
+  gemini    → Google Gemini, free tier
+  medgemma  → MedGemma via Hugging Face API (best for healthcare)
+               text  → MedGemma 27B (medical text reasoning)
+               image → MedGemma 4B  (actually sees image pixels)
+  ollama    → Local Ollama with OLLAMA_MODEL
 """
 
 import os
+import re
 import base64
 import json
 import time
-import logging
 from contextlib import asynccontextmanager
-from typing import Optional, List, Any, Dict
+from typing import Optional, Any, Dict
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from loguru import logger
 
-from dotenv import load_dotenv
 load_dotenv()
 
-# ─── Configuration ─────────────────────────────────────────────────────────
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
-ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "")
-OFFLINE_MODE = os.getenv("OFFLINE_MODE", "false").lower() == "true"
+# ─── Configuration ─────────────────────────────────────────────────────────────
+OFFLINE_MODE  = os.getenv("OFFLINE_MODE", "false").lower() == "true"
+AI_PROVIDER   = os.getenv("AI_PROVIDER", "ollama").lower()
+
+# Simple rule: offline → ollama, online → use AI_PROVIDER
+EFFECTIVE_PROVIDER = "ollama" if OFFLINE_MODE else AI_PROVIDER
+
+# When AI_PROVIDER=medgemma:
+#   offline → use local Ollama MedGemma models
+#   online  → use Hugging Face API
+MEDGEMMA_MODE = "ollama" if OFFLINE_MODE else "huggingface"
+
+# API Keys
+GROQ_API_KEY      = os.getenv("GROQ_API_KEY", "")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-DATABASE_URL = os.getenv("DATABASE_URL", "")
-PORT = int(os.getenv("PORT", "8000"))
+GEMINI_API_KEY    = os.getenv("GEMINI_API_KEY", "")
+HF_API_KEY        = os.getenv("HF_API_KEY", "")
+
+# Model names
+GROQ_MODEL      = os.getenv("GROQ_MODEL",      "llama-3.3-70b-versatile")
+ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5-20251001")
+GEMINI_MODEL    = os.getenv("GEMINI_MODEL",    "gemini-1.5-flash")
+OLLAMA_MODEL    = os.getenv("OLLAMA_MODEL",    "llama3.2:3b")
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+
+# MedGemma model names
+MEDGEMMA_TEXT_MODEL    = os.getenv("MEDGEMMA_TEXT_MODEL",    "google/medgemma-27b-text-it")  # HF ID
+MEDGEMMA_VISION_MODEL  = os.getenv("MEDGEMMA_VISION_MODEL",  "google/medgemma-4b-it")         # HF ID
+MEDGEMMA_OLLAMA_TEXT   = os.getenv("MEDGEMMA_OLLAMA_TEXT",   "alibayram/medgemma:27b")         # Ollama
+MEDGEMMA_OLLAMA_VISION = os.getenv("MEDGEMMA_OLLAMA_VISION", "alibayram/medgemma:4b")          # Ollama
+
+# Other
+ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "")
+DATABASE_URL       = os.getenv("DATABASE_URL", "")
+PORT               = int(os.getenv("PORT", "8000"))
 
 
-# ─── Database setup (for logging AI outputs) ───────────────────────────────
-from sqlalchemy import create_engine, Column, String, Text, Float, DateTime, JSON
+# ─── Database ──────────────────────────────────────────────────────────────────
+from sqlalchemy import create_engine, Column, String, Text, Float, DateTime
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.dialects.postgresql import UUID
@@ -48,16 +84,14 @@ Base = declarative_base()
 class AILog(Base):
     __tablename__ = "ai_service_logs"
     __table_args__ = {"schema": "clinical"}
-
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    endpoint = Column(String(100), nullable=False)
+    id         = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    endpoint   = Column(String(100), nullable=False)
     model_used = Column(String(100))
-    input_summary = Column(Text)
+    input_summary  = Column(Text)
     output_summary = Column(Text)
     latency_ms = Column(Float)
-    error = Column(Text)
+    error      = Column(Text)
     created_at = Column(DateTime, default=datetime.utcnow)
-
 
 def init_db():
     global engine, SessionLocal
@@ -65,60 +99,46 @@ def init_db():
         try:
             engine = create_engine(DATABASE_URL)
             SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-            # Create table if not exists (migration handles schema)
             Base.metadata.create_all(bind=engine, checkfirst=True)
             logger.info("Database connected")
         except Exception as e:
-            logger.warning(f"DB init failed (non-fatal): {e}")
+            logger.warning(f"DB init failed: {e}")
 
-
-def log_ai_call(endpoint: str, model: str, input_summary: str, output_summary: str, latency_ms: float, error: str = None):
+def log_ai_call(endpoint, model, inp, out, latency_ms, error=None):
     if not SessionLocal:
         return
     try:
         db = SessionLocal()
-        log = AILog(
-            endpoint=endpoint,
-            model_used=model,
-            input_summary=input_summary[:500] if input_summary else None,
-            output_summary=output_summary[:1000] if output_summary else None,
+        db.add(AILog(
+            endpoint=endpoint, model_used=model,
+            input_summary=inp[:500] if inp else None,
+            output_summary=out[:1000] if out else None,
             latency_ms=latency_ms,
             error=error[:500] if error else None,
-        )
-        db.add(log)
+        ))
         db.commit()
         db.close()
     except Exception as e:
-        logger.warning(f"Failed to log AI call: {e}")
-
+        logger.warning(f"Log failed: {e}")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info(f"AI Service starting (offline_mode={OFFLINE_MODE}, model={OLLAMA_MODEL})")
+    logger.info(f"AI Service starting")
+    logger.info(f"  OFFLINE_MODE      = {OFFLINE_MODE}")
+    logger.info(f"  EFFECTIVE_PROVIDER= {EFFECTIVE_PROVIDER}")
+    logger.info(f"  MEDGEMMA_MODE     = {MEDGEMMA_MODE}")
     init_db()
     yield
-    logger.info("AI Service shutting down")
 
-
-# ─── FastAPI App ─────────────────────────────────────────────────────────────
-app = FastAPI(
-    title="Healthcare AI Service",
-    version="1.0.0",
-    description="AI endpoints for healthcare platform",
-    lifespan=lifespan,
-)
-
+app = FastAPI(title="Healthcare AI Service", version="3.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restricted to internal network only
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=["*"], allow_credentials=True,
+    allow_methods=["*"], allow_headers=["*"],
 )
 
 
-# ─── Pydantic Models ─────────────────────────────────────────────────────────
-
+# ─── Pydantic Models ───────────────────────────────────────────────────────────
 class TranscribeRequest(BaseModel):
     audio_base64: str
     mime_type: str = "audio/webm"
@@ -150,409 +170,579 @@ class EmbedDocumentRequest(BaseModel):
     metadata: Dict[str, Any] = {}
 
 
-# ─── Ollama Helper ─────────────────────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════════════════════
+# AI PROVIDER FUNCTIONS
+# ═══════════════════════════════════════════════════════════════════════════════
 
-async def call_ai(prompt: str, system_prompt: str = None, timeout: int = 60) -> str:
-    if GROQ_API_KEY:
-        print("Groq")
-        return await call_groq(prompt, system_prompt, timeout)
-    elif GEMINI_API_KEY:
-        return await call_gemini(prompt, system_prompt, timeout)
-    else:
-        print("OLLAMA -", GROQ_API_KEY)
-        return await call_ollama(prompt, system_prompt, timeout)
+async def call_ai(prompt: str, system_prompt: str = None, timeout: int = 60):
+    """Route text tasks to the configured provider. Returns (text, model_label)."""
+    p = EFFECTIVE_PROVIDER
+    if   p == "groq":      return await _groq(prompt, system_prompt, timeout)
+    elif p == "anthropic": return await _anthropic(prompt, system_prompt, timeout)
+    elif p == "gemini":    return await _gemini(prompt, system_prompt, timeout)
+    elif p == "medgemma":  return await _medgemma_text(prompt, system_prompt, timeout)
+    else:                  return await _ollama(prompt, system_prompt, timeout)
 
 
-async def call_groq(prompt: str, system_prompt: str = None, timeout: int = 60) -> str:
+async def call_ai_vision(image_base64: str, prompt: str, timeout: int = 120):
+    """
+    Route image tasks. ONLY MedGemma actually sees pixels.
+    All other providers are text-only — raises error instead of hallucinating.
+    """
+    if EFFECTIVE_PROVIDER == "medgemma":
+        return await _medgemma_vision(image_base64, prompt, timeout)
+    raise NotImplementedError(
+        f"Provider '{EFFECTIVE_PROVIDER}' cannot analyze images. "
+        "Set AI_PROVIDER=medgemma for real medical image analysis."
+    )
+
+
+# ── Groq ───────────────────────────────────────────────────────────────────────
+async def _groq(prompt, system_prompt=None, timeout=60):
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
     messages.append({"role": "user", "content": prompt})
     async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(
+        r = await client.post(
             "https://api.groq.com/openai/v1/chat/completions",
             headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-             json={"model": "llama-3.3-70b-versatile", "messages": messages, "temperature": 0.1, "max_tokens": 1024},
+            json={"model": GROQ_MODEL, "messages": messages, "temperature": 0.1, "max_tokens": 1024},
         )
-        if response.status_code != 200:
-            print("GROQ ERROR:", response.text)
-            response.raise_for_status()
-        return response.json()["choices"][0]["message"]["content"]
+        if r.status_code != 200:
+            logger.error(f"Groq error {r.status_code}: {r.text}")
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"], f"groq/{GROQ_MODEL}"
 
 
+# ── Anthropic ──────────────────────────────────────────────────────────────────
+async def _anthropic(prompt, system_prompt=None, timeout=60):
+    import anthropic
+    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    kwargs = {
+        "model": ANTHROPIC_MODEL, "max_tokens": 1024,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    if system_prompt:
+        kwargs["system"] = system_prompt
+    r = client.messages.create(**kwargs)
+    return r.content[0].text, f"anthropic/{ANTHROPIC_MODEL}"
 
-async def call_gemini(prompt: str, system_prompt: str = None, timeout: int = 60) -> str:
-    full_prompt = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+
+# ── Gemini ─────────────────────────────────────────────────────────────────────
+async def _gemini(prompt, system_prompt=None, timeout=60):
+    full = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
     async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}",
-            json={"contents": [{"parts": [{"text": full_prompt}]}]},
+        r = await client.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}",
+            json={
+                "contents": [{"parts": [{"text": full}]}],
+                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1024},
+            },
         )
-        response.raise_for_status()
-        return response.json()["candidates"][0]["content"]["parts"][0]["text"]
+        if r.status_code != 200:
+            logger.error(f"Gemini error {r.status_code}: {r.text}")
+        r.raise_for_status()
+        return r.json()["candidates"][0]["content"]["parts"][0]["text"], f"gemini/{GEMINI_MODEL}"
 
 
-async def call_ollama(prompt: str, system_prompt: str = None, timeout: int = 60) -> str:
+# ── Ollama ─────────────────────────────────────────────────────────────────────
+async def _ollama(prompt, system_prompt=None, timeout=60, model=None):
+    m = model or OLLAMA_MODEL
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
     messages.append({"role": "user", "content": prompt})
     async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(
+        r = await client.post(
             f"{OLLAMA_BASE_URL}/api/chat",
+            json={"model": m, "messages": messages, "stream": False,
+                  "options": {"temperature": 0.1, "num_predict": 1024}},
+        )
+        r.raise_for_status()
+        return r.json()["message"]["content"], f"ollama/{m}"
+
+
+# ── MedGemma TEXT ──────────────────────────────────────────────────────────────
+# Text tasks when AI_PROVIDER=medgemma:
+#
+# OFFLINE_MODE=true  → uses regular Ollama (llama3.2:3b)
+#                      MedGemma 27B is 16GB — too heavy for local dev.
+#                      llama3.2:3b already works well for text tasks locally.
+#
+# OFFLINE_MODE=false → MedGemma 27B text via HuggingFace API (no GPU needed)
+async def _medgemma_text(prompt, system_prompt=None, timeout=90):
+    if MEDGEMMA_MODE == "ollama":
+        # Offline: just use the local llama model — no need for 27B locally
+        logger.info(f"Offline text task — using {OLLAMA_MODEL} (MedGemma 27B skipped, too large for local)")
+        return await _ollama(prompt, system_prompt, timeout, model=OLLAMA_MODEL)
+    return await _medgemma_text_hf(prompt, system_prompt, timeout)
+
+async def _medgemma_text_hf(prompt, system_prompt=None, timeout=90):
+    """
+    MedGemma 27B text via Hugging Face Serverless API.
+    No GPU needed on your server. Works in cloud deployment.
+    Get token: https://huggingface.co/settings/tokens
+    Accept terms: https://huggingface.co/google/medgemma-27b-text-it
+    """
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        r = await client.post(
+            f"https://api-inference.huggingface.co/models/{MEDGEMMA_TEXT_MODEL}/v1/chat/completions",
+            headers={"Authorization": f"Bearer {HF_API_KEY}", "Content-Type": "application/json"},
+            json={"model": MEDGEMMA_TEXT_MODEL, "messages": messages,
+                  "max_tokens": 1024, "temperature": 0.1},
+        )
+        if r.status_code != 200:
+            logger.error(f"HF MedGemma text error {r.status_code}: {r.text}")
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"], f"medgemma-text/{MEDGEMMA_TEXT_MODEL}"
+
+
+# ── MedGemma VISION ────────────────────────────────────────────────────────────
+# Used ONLY for image analysis when AI_PROVIDER=medgemma.
+# MedGemma 4B multimodal was trained on chest X-rays, dermatology,
+# histopathology, and ophthalmology. It actually processes image pixels.
+#
+# OFFLINE_MODE=true  → _medgemma_vision_ollama (alibayram/medgemma:4b)
+# OFFLINE_MODE=false → _medgemma_vision_hf     (google/medgemma-4b-it via HF API)
+async def _medgemma_vision(image_base64: str, prompt: str, timeout: int = 120):
+    if MEDGEMMA_MODE == "ollama":
+        return await _medgemma_vision_ollama(image_base64, prompt, timeout)
+    return await _medgemma_vision_hf(image_base64, prompt, timeout)
+
+async def _medgemma_vision_hf(image_base64: str, prompt: str, timeout: int = 120):
+    """MedGemma 4B multimodal via HF API. Sends actual image bytes. No GPU needed."""
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        r = await client.post(
+            f"https://api-inference.huggingface.co/models/{MEDGEMMA_VISION_MODEL}/v1/chat/completions",
+            headers={"Authorization": f"Bearer {HF_API_KEY}", "Content-Type": "application/json"},
             json={
-                "model": OLLAMA_MODEL,
-                "messages": messages,
-                "stream": False,
-                "options": {
-                    "temperature": 0.1,
-                    "num_predict": 512,
-                }
+                "model": MEDGEMMA_VISION_MODEL,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url",
+                         "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"}},
+                        {"type": "text", "text": prompt},
+                    ],
+                }],
+                "max_tokens": 1024,
+                "temperature": 0.1,
             },
         )
-        response.raise_for_status()
-        return response.json()["message"]["content"]
+        if r.status_code != 200:
+            logger.error(f"HF MedGemma vision error {r.status_code}: {r.text}")
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"], f"medgemma-vision/{MEDGEMMA_VISION_MODEL}"
 
-# ─── Health Check ─────────────────────────────────────────────────────────────
+async def _medgemma_vision_ollama(image_base64: str, prompt: str, timeout: int = 120):
+    """
+    MedGemma 4B multimodal via local Ollama.
+    If not pulled, raises NotImplementedError so caller returns honest error.
+    Pull MedGemma: ollama pull alibayram/medgemma:4b
+    """
+    # Check if a multimodal medgemma is available
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            r = await client.get(f"{OLLAMA_BASE_URL}/api/tags")
+            if r.status_code == 200:
+                available = [m["name"] for m in r.json().get("models", [])]
+                has_medgemma = any("medgemma" in m.lower() for m in available)
+                if not has_medgemma:
+                    logger.warning(f"MedGemma not pulled. Run: ollama pull alibayram/medgemma:4b")
+                    raise NotImplementedError(
+                        "MedGemma 4B not pulled in Ollama. "
+                        "Run: ollama pull alibayram/medgemma:4b — then retry."
+                    )
+                mg = next((m for m in available if "medgemma" in m.lower()), MEDGEMMA_OLLAMA_VISION)
+                logger.info(f"Using MedGemma vision model: {mg}")
+                async with httpx.AsyncClient(timeout=timeout) as vc:
+                    rv = await vc.post(
+                        f"{OLLAMA_BASE_URL}/api/chat",
+                        json={
+                            "model": mg,
+                            "messages": [{"role": "user", "content": prompt, "images": [image_base64]}],
+                            "stream": False,
+                            "options": {"temperature": 0.1, "num_predict": 1024},
+                        },
+                    )
+                    if rv.status_code != 200:
+                        logger.error(f"Ollama MedGemma vision error: {rv.text}")
+                    rv.raise_for_status()
+                    return rv.json()["message"]["content"], f"medgemma-vision-local/{mg}"
+    except NotImplementedError:
+        raise
+    except Exception as e:
+        raise NotImplementedError(f"MedGemma vision failed: {e}. Run: ollama pull alibayram/medgemma:4b")
+
+
+# ── JSON Parser ────────────────────────────────────────────────────────────────
+def parse_json_response(text: str) -> dict:
+    """Extract JSON from LLM response, handling markdown fences and truncation."""
+    if "```" in text:
+        for part in text.split("```"):
+            cleaned = part[4:] if part.startswith("json") else part
+            if "{" in cleaned:
+                text = cleaned
+                break
+    start = text.find("{")
+    if start == -1:
+        raise ValueError("No JSON found in response")
+    text = text[start:]
+    end = text.rfind("}")
+    text = text[:end + 1] if end != -1 else text + "}"
+    text = re.sub(r",\s*}", "}", text)
+    text = re.sub(r",\s*]", "]", text)
+    return json.loads(text.strip())
+
+
+def sanitize_factors(factors) -> dict:
+    """
+    Ensure factors is always a flat dict of {string: string}.
+    LLMs sometimes return arrays, nested objects, or wrong shapes.
+    This fixes it so React can always render factors safely.
+    """
+    if not factors:
+        return {}
+
+    # If it's a list, convert each item to a string entry
+    if isinstance(factors, list):
+        result = {}
+        for i, item in enumerate(factors):
+            if isinstance(item, dict):
+                # e.g. {"clinical explanation": "Chronic Headache"}
+                # Take the first value as the explanation
+                vals = list(item.values())
+                keys = list(item.keys())
+                key = str(keys[0]) if keys else f"factor_{i}"
+                val = str(vals[0]) if vals else str(item)
+                result[key] = val
+            else:
+                result[f"factor_{i}"] = str(item)
+        return result
+
+    # If it's a dict, make sure all values are strings (not objects/lists)
+    if isinstance(factors, dict):
+        result = {}
+        for k, v in factors.items():
+            if isinstance(v, (dict, list)):
+                result[str(k)] = json.dumps(v)
+            else:
+                result[str(k)] = str(v) if v is not None else ""
+        return result
+
+    return {}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# API ENDPOINTS
+# ═══════════════════════════════════════════════════════════════════════════════
 
 @app.get("/health")
 async def health():
-    if GROQ_API_KEY:
-        ai_backend = "groq"
-    elif ANTHROPIC_API_KEY:
-        ai_backend = "anthropic"
-    elif GEMINI_API_KEY:
-        ai_backend = "gemini"
-    else:
-        ai_backend = "ollama"
-
-    ollama_status = "skipped"
-    if ai_backend == "ollama":
+    ollama_ok = "skipped"
+    if OFFLINE_MODE or EFFECTIVE_PROVIDER == "ollama":
         try:
             async with httpx.AsyncClient(timeout=3) as client:
                 r = await client.get(f"{OLLAMA_BASE_URL}/api/tags")
-                ollama_status = "connected" if r.status_code == 200 else "error"
+                if r.status_code == 200:
+                    models = [m["name"] for m in r.json().get("models", [])]
+                    ollama_ok = f"connected — {len(models)} model(s) available"
+                else:
+                    ollama_ok = "error"
         except Exception:
-            ollama_status = "disconnected"
+            ollama_ok = "disconnected"
+
+    if EFFECTIVE_PROVIDER == "medgemma":
+        text_model = f"MedGemma 27B via {'Ollama (local)' if MEDGEMMA_MODE == 'ollama' else 'HuggingFace API'}"
+        vision_model = f"MedGemma 4B via {'Ollama (local)' if MEDGEMMA_MODE == 'ollama' else 'HuggingFace API'}"
+    elif EFFECTIVE_PROVIDER == "groq":
+        text_model = f"Groq / {GROQ_MODEL}"
+        vision_model = "unavailable (text-only provider)"
+    elif EFFECTIVE_PROVIDER == "anthropic":
+        text_model = f"Anthropic / {ANTHROPIC_MODEL}"
+        vision_model = "unavailable (text-only provider)"
+    elif EFFECTIVE_PROVIDER == "gemini":
+        text_model = f"Gemini / {GEMINI_MODEL}"
+        vision_model = "unavailable (text-only provider)"
+    else:
+        text_model = f"Ollama / {OLLAMA_MODEL}"
+        vision_model = "unavailable (text-only provider)"
 
     return {
         "status": "ok",
-        "service": "ai-service",
-        "ai_backend": ai_backend,
-        "ollama_status": ollama_status,
+        "offline_mode": OFFLINE_MODE,
+        "effective_provider": EFFECTIVE_PROVIDER,
+        "medgemma_mode": MEDGEMMA_MODE if EFFECTIVE_PROVIDER == "medgemma" else "n/a",
+        "text_model": text_model,
+        "vision_model": vision_model,
+        "ollama_status": ollama_ok,
+        "elevenlabs": "configured" if ELEVENLABS_API_KEY else "not configured",
     }
 
 
-# ─── Transcription ────────────────────────────────────────────────────────────
-
+# ── Transcription ──────────────────────────────────────────────────────────────
 @app.post("/api/transcribe")
 async def transcribe(request: TranscribeRequest):
     start = time.time()
     use_offline = request.offline_mode or OFFLINE_MODE or not ELEVENLABS_API_KEY
-
     try:
         if not use_offline and ELEVENLABS_API_KEY:
-            # ElevenLabs Speech-to-Text
             audio_bytes = base64.b64decode(request.audio_base64)
             async with httpx.AsyncClient(timeout=30) as client:
-                response = await client.post(
+                r = await client.post(
                     "https://api.elevenlabs.io/v1/speech-to-text",
                     headers={"xi-api-key": ELEVENLABS_API_KEY},
                     files={"file": ("audio.webm", audio_bytes, request.mime_type)},
                     data={"model_id": "scribe_v1"},
                 )
-                response.raise_for_status()
-                transcript = response.json().get("text", "")
+                r.raise_for_status()
+                transcript = r.json().get("text", "")
                 source = "elevenlabs"
+                print("It's using eleven labs")
         else:
-            # Ollama fallback - ask model to "transcribe" (simulate from text context)
-            transcript = await call_ollama(
-                "The user has submitted a voice recording for transcription. Generate a sample SOAP note transcript for a clinical consultation.",
-                system_prompt="You are a medical transcription assistant. Generate realistic clinical notes.",
+            print("My dummy AI is called")
+            transcript, source = await call_ai(
+                "Generate a realistic SOAP note transcript for a clinical consultation.",
+                system_prompt="You are a medical transcription assistant. Generate realistic, detailed clinical notes in SOAP format.",
                 timeout=30,
             )
-            source = "ollama"
-
-        # Parse SOAP structure from transcript
-        soap = await parse_soap_from_text(transcript)
-
+        soap = await _parse_soap(transcript)
         latency = (time.time() - start) * 1000
         log_ai_call("/api/transcribe", source, f"audio ({request.mime_type})", transcript[:200], latency)
-
-        return {"transcript": transcript, "soap": soap, "source": source, "model_used": OLLAMA_MODEL if source == "ollama" else "elevenlabs-scribe"}
-
+        return {"transcript": transcript, "soap": soap, "source": source, "model_used": source}
     except Exception as e:
         latency = (time.time() - start) * 1000
-        log_ai_call("/api/transcribe", "error", f"audio ({request.mime_type})", None, latency, str(e))
+        log_ai_call("/api/transcribe", "error", "audio", None, latency, str(e))
         raise HTTPException(status_code=502, detail=f"Transcription failed: {str(e)}")
 
-
-async def parse_soap_from_text(text: str) -> dict:
+async def _parse_soap(text: str) -> dict:
     try:
-        prompt = f"""Extract SOAP note components from this clinical text. Return JSON only with keys: subjective, objective, assessment, plan.
-        
-Clinical text:
-{text}
-
-Respond with valid JSON only, no other text."""
-        result = await call_ollama(prompt, timeout=20)
-        # Clean JSON
-        cleaned = result.strip().lstrip("```json").rstrip("```").strip()
-        return json.loads(cleaned)
+        result, _ = await call_ai(
+            f"Extract SOAP note components. Return JSON only with keys: subjective, objective, assessment, plan.\n\nText:\n{text}",
+            timeout=20)
+        return parse_json_response(result)
     except Exception:
         return {"subjective": text, "objective": None, "assessment": None, "plan": None}
 
 
-# ─── ICD Code Suggestion ─────────────────────────────────────────────────────
-
+# ── ICD Code Suggestion ────────────────────────────────────────────────────────
 @app.post("/api/icd-suggest")
 async def suggest_icd(request: ICDSuggestRequest):
     start = time.time()
-
-    system_prompt = """You are a medical coding assistant specializing in ICD-10 codes.
-Given clinical text, suggest the most appropriate ICD-10 codes.
-IMPORTANT: These are SUGGESTIONS ONLY. A licensed physician must confirm all codes.
-Return valid JSON only with this structure:
-{"suggestions": [{"icdCode": "CODE", "description": "Description", "confidence": 0.95}]}"""
-
-    prompt = f"""Suggest ICD-10 codes for the following clinical text. Return top {request.top_k} suggestions.
-
-Clinical text:
-{request.clinical_text}
-
-Return JSON only."""
-
+    system_prompt = ("You are a medical coding specialist with deep ICD-10 expertise. "
+                     "Return valid JSON only. These are AI suggestions — physician must confirm.")
+    prompt = (f"Suggest top {request.top_k} ICD-10 codes for:\n{request.clinical_text}\n\n"
+              f'Return JSON: {{"suggestions": [{{"icdCode": "E11.9", "description": "Type 2 diabetes without complications", "confidence": 0.95}}]}}')
     try:
-        result = await call_ollama(prompt, system_prompt=system_prompt, timeout=30)
-        cleaned = result.strip().lstrip("```json").rstrip("```").strip()
-        data = json.loads(cleaned)
+        result, model_used = await call_ai(prompt, system_prompt=system_prompt, timeout=30)
+        data = parse_json_response(result)
         suggestions = data.get("suggestions", [])
-
         latency = (time.time() - start) * 1000
-        log_ai_call("/api/icd-suggest", OLLAMA_MODEL, request.clinical_text[:200], json.dumps(suggestions), latency)
-
-        return {
-            "suggestions": suggestions[:request.top_k],
-            "model_used": OLLAMA_MODEL,
-            "disclaimer": "AI suggestions only - physician confirmation required",
-        }
+        log_ai_call("/api/icd-suggest", model_used, request.clinical_text[:200], json.dumps(suggestions), latency)
+        return {"suggestions": suggestions[:request.top_k], "model_used": model_used,
+                "disclaimer": "AI suggestions only — physician confirmation required"}
     except Exception as e:
         latency = (time.time() - start) * 1000
-        log_ai_call("/api/icd-suggest", OLLAMA_MODEL, request.clinical_text[:200], None, latency, str(e))
+        log_ai_call("/api/icd-suggest", EFFECTIVE_PROVIDER, request.clinical_text[:200], None, latency, str(e))
         raise HTTPException(status_code=502, detail=f"ICD suggestion failed: {str(e)}")
 
 
-# ─── No-Show Risk Scoring ────────────────────────────────────────────────────
-
+# ── No-Show Risk ───────────────────────────────────────────────────────────────
 @app.post("/api/no-show-risk")
 async def no_show_risk(request: NoShowRiskRequest):
     start = time.time()
     appt = request.appointment
-
-    # Rule-based + ML-light scoring
-    score = 20.0  # Base score
-    factors = {}
-
-    # Age factor
-    age = appt.get("patientAge")
-    if age:
-        if age < 25 or age > 75:
-            score += 15
-            factors["age"] = f"Age {age} is higher-risk demographic"
-
-    # Time of day factor
-    scheduled_at = appt.get("scheduledAt", "")
-    if "T" in str(scheduled_at):
-        try:
-            hour = int(str(scheduled_at).split("T")[1][:2])
-            if hour < 9 or hour > 16:
-                score += 10
-                factors["time"] = f"Appointment at hour {hour} (off-peak)"
-        except Exception:
-            pass
-
-    # Appointment type factor
-    appt_type = appt.get("appointmentType", "")
-    if appt_type == "FOLLOW_UP":
-        score += 5
-        factors["type"] = "Follow-up appointments have higher no-show rates"
-
-    score = min(score, 100.0)
-
-    latency = (time.time() - start) * 1000
-    log_ai_call("/api/no-show-risk", "rule-based-v1", json.dumps(appt)[:200], f"score={score}", latency)
-
-    return {"score": score, "factors": factors, "model_version": "rule-based-v1", "model_used": "rule-based-v1"}
+    prompt = (f"Predict no-show risk for this appointment:\n{json.dumps(appt, indent=2)}\n\n"
+              f'Return JSON: {{"score": <0-100>, "category": "<LOW|MODERATE|HIGH>", '
+              f'"factors": {{"factor_name": "explanation"}}, "recommendations": "how to reduce no-show"}}')
+    try:
+        result, model_used = await call_ai(
+            prompt,
+            system_prompt="You are a clinical operations AI predicting patient no-show risk. Return valid JSON only.",
+            timeout=30)
+        data = parse_json_response(result)
+        score = float(data.get("score", 20))
+        latency = (time.time() - start) * 1000
+        log_ai_call("/api/no-show-risk", model_used, json.dumps(appt)[:200], f"score={score}", latency)
+        return {"score": round(score, 1), "category": data.get("category", "LOW"),
+                "factors": data.get("factors", {}), "recommendations": data.get("recommendations", ""),
+                "model_used": model_used}
+    except Exception as e:
+        # Lightweight rule fallback — no-show is less critical
+        score = 20.0
+        factors = {}
+        if "FOLLOW_UP" in str(appt.get("type", "")):
+            score += 10
+            factors["type"] = "Follow-ups have higher no-show rates"
+        latency = (time.time() - start) * 1000
+        log_ai_call("/api/no-show-risk", "rule-fallback", str(appt)[:200], f"score={score}", latency, str(e))
+        return {"score": round(score, 1), "category": "LOW" if score < 34 else "MODERATE",
+                "factors": factors, "model_used": "rule-fallback"}
 
 
-# ─── Medical Image Analysis (MedGemma/Simulated) ─────────────────────────────
-
+# ── Medical Image Analysis ─────────────────────────────────────────────────────
 @app.post("/api/analyze-image")
 async def analyze_image(request: ImageAnalysisRequest):
-    start = time.time()
+    """
+    Medical image analysis.
 
-    # Decode image to verify it's valid
+    AI_PROVIDER=medgemma + OFFLINE_MODE=false → MedGemma 4B via HuggingFace API
+    AI_PROVIDER=medgemma + OFFLINE_MODE=true  → MedGemma 4B via local Ollama
+    Any other provider                        → Honest error (no hallucination)
+    """
+    start = time.time()
     try:
         image_bytes = base64.b64decode(request.image_base64)
         image_size_kb = len(image_bytes) / 1024
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid image data: {str(e)}")
 
-    prompt = f"""You are a medical imaging AI assistant analyzing a {request.image_type} image of {request.body_part or 'unknown body part'}.
+    prompt = f"""You are analyzing a medical {request.image_type} image{f" of the {request.body_part}" if request.body_part else ""}.
+Carefully examine the image and provide a detailed medical analysis.
 
-Analyze the image characteristics and provide a JSON response with:
+Return JSON:
 {{
-  "suspicious_probability": 0.0-1.0,
-  "analysis_type": "type of analysis performed",
+  "suspicious_probability": <0.0-1.0>,
+  "analysis_type": "{request.image_type} Analysis",
   "findings": {{
-    "primary_finding": "description",
-    "secondary_findings": [],
-    "normal_structures": []
+    "primary_finding": "most significant finding or normal",
+    "secondary_findings": ["additional findings"],
+    "normal_structures": ["structures appearing normal"]
   }},
-  "recommendations": "clinical recommendation",
-  "confidence": 0.0-1.0
+  "recommendations": "specific clinical recommendation",
+  "confidence": <0.0-1.0>
 }}
-
-Image metadata: type={request.image_type}, size={image_size_kb:.1f}KB, body_part={request.body_part}
-
-IMPORTANT: This is an AI-assisted analysis only. A qualified radiologist or physician must review and confirm all findings.
-Return JSON only."""
+IMPORTANT: AI-assisted analysis only. A qualified radiologist must review and confirm all findings."""
 
     try:
-        result = await call_ollama(prompt, timeout=45)
-        cleaned = result.strip().lstrip("```json").rstrip("```").strip()
-        data = json.loads(cleaned)
-
+        result, model_used = await call_ai_vision(request.image_base64, prompt, timeout=120)
+        data = parse_json_response(result)
         suspicious_prob = float(data.get("suspicious_probability", 0.1))
-
         latency = (time.time() - start) * 1000
-        log_ai_call("/api/analyze-image", OLLAMA_MODEL, f"image {request.image_type} {image_size_kb:.1f}KB", f"suspicious={suspicious_prob}", latency)
-
+        log_ai_call("/api/analyze-image", model_used, f"{request.image_type} {image_size_kb:.1f}KB",
+                    f"suspicious={suspicious_prob}", latency)
         return {
             "suspicious_probability": suspicious_prob,
-            "analysis_type": data.get("analysis_type", "GENERAL"),
+            "analysis_type": data.get("analysis_type", f"{request.image_type} Analysis"),
             "findings": data.get("findings", {}),
-            "recommendations": data.get("recommendations", "Consult with specialist"),
-            "model_used": OLLAMA_MODEL,
-            "disclaimer": "AI analysis is assistive only. Doctor confirmation required.",
+            "recommendations": data.get("recommendations", "Consult specialist"),
+            "model_used": model_used,
+            "image_actually_analyzed": True,
+            "disclaimer": "AI analysis is assistive only. A qualified radiologist must confirm all findings.",
+        }
+    except NotImplementedError as e:
+        # Provider is text-only — return honest response, no hallucination
+        latency = (time.time() - start) * 1000
+        log_ai_call("/api/analyze-image", EFFECTIVE_PROVIDER,
+                    f"{request.image_type} {image_size_kb:.1f}KB", "text-only-provider", latency)
+        return {
+            "suspicious_probability": None,
+            "analysis_type": request.image_type,
+            "findings": {},
+            "recommendations": str(e),
+            "model_used": f"{EFFECTIVE_PROVIDER} (text-only — cannot analyze images)",
+            "image_actually_analyzed": False,
+            "disclaimer": "Set AI_PROVIDER=medgemma to enable real medical image analysis.",
+            "setup_hint": (
+                "Online: AI_PROVIDER=medgemma, OFFLINE_MODE=false, HF_API_KEY=hf_...\n"
+                "Offline: AI_PROVIDER=medgemma, OFFLINE_MODE=true, then: ollama pull alibayram/medgemma:4b"
+            ),
         }
     except Exception as e:
         latency = (time.time() - start) * 1000
-        log_ai_call("/api/analyze-image", OLLAMA_MODEL, f"image {request.image_type}", None, latency, str(e))
+        log_ai_call("/api/analyze-image", EFFECTIVE_PROVIDER, f"{request.image_type}", None, latency, str(e))
         raise HTTPException(status_code=502, detail=f"Image analysis failed: {str(e)}")
 
 
-# ─── Patient Risk Scoring ─────────────────────────────────────────────────────
-
+# ── Patient Risk Scoring ───────────────────────────────────────────────────────
 @app.post("/api/patient-risk")
 async def patient_risk(request: PatientRiskRequest):
     start = time.time()
-    data = request.patient_data
-
+    data       = request.patient_data
     conditions = data.get("chronicConditions", [])
-    allergies = data.get("allergies", [])
-    lab_severities = data.get("recentLabSeverities", [])
+    allergies  = data.get("allergies", [])
+    labs       = data.get("recentLabSeverities", [])
 
-    prompt = f"""You are a clinical risk assessment AI. Analyze this patient data and return a JSON risk score.
+    system_prompt = ("You are a clinical risk assessment AI trained on medical literature "
+                     "and patient outcome data. Provide evidence-based, clinically accurate "
+                     "risk scores. Return valid JSON only.")
+    prompt = f"""Perform a clinical risk assessment for this patient.
 
 Patient Data:
-- Chronic Conditions: {conditions if conditions else 'None'}
-- Known Allergies: {allergies if allergies else 'None'}
-- Recent Lab Results: {lab_severities if lab_severities else 'None'}
+- Chronic Conditions : {conditions or 'None'}
+- Known Allergies    : {allergies or 'None'}
+- Recent Lab Results : {labs or 'None'}
 
-Return ONLY valid JSON in this exact format, nothing else:
+Return JSON:
 {{
-  "score": <number 0-100>,
+  "score": <0-100>,
   "category": "<LOW|MODERATE|HIGH>",
-  "factors": {{
-    "factor_name": "explanation"
-  }},
-  "reasoning": "brief clinical reasoning"
+  "factors": {{"condition_or_factor": "clinical explanation"}},
+  "reasoning": "brief overall clinical reasoning (1-2 sentences)"
 }}
 
-Rules:
-- Score 0-49 = LOW, 50-84 = MODERATE, 85-100 = HIGH
-- Critical lab values should heavily increase the score
-- Multiple chronic conditions increase risk
-- Life-threatening allergies increase risk
-- No conditions/labs = score around 10"""
+Scoring guide:
+  Base score = 10
+  +20 per serious condition  (diabetes, CKD, heart failure, cancer, COPD, HIV, cirrhosis, stroke)
+  +10 per moderate condition (hypertension, asthma, obesity, depression, thyroid disease)
+  +20 per CRITICAL lab result
+  +7  per ABNORMAL lab result
+  +10 for life-threatening allergy
+  +10 if 3 or more conditions (compounding risk)
+  Cap at 100  |  HIGH >= 85  |  MODERATE >= 50  |  LOW < 50"""
 
     try:
-        ollama_response = await call_ai(prompt)
-        text = ollama_response.strip()
-        print("#$#$#", text)
-        # Strip markdown fences if present
-        if "```" in text:
-            text = text.split("```")[1]
-            if text.startswith("json"):
-                text = text[4:]
-        # Extract JSON robustly - find first { and last }
-        start_idx = text.find('{')
-        if start_idx == -1:
-            raise ValueError("No JSON found in response")
-        text = text[start_idx:]
-        end_idx = text.rfind('}')
-        if end_idx == -1:
-            text = text + '}'  # LLM truncated closing brace
-        else:
-            text = text[:end_idx + 1]
-        # Remove trailing commas before } which also breaks JSON
-        import re
-        text = re.sub(r',\s*}', '}', text)
-        text = re.sub(r',\s*]', ']', text)
-        result = json.loads(text.strip())
-        print("PLease", result)
-        score = float(result.get("score", 10))
-        category = result.get("category", "LOW" if score < 50 else "MODERATE" if score < 85 else "HIGH")
-        factors = result.get("factors", {})
-        model_used = "ollama-llm"
+        response_text, model_used = await call_ai(prompt, system_prompt=system_prompt, timeout=60)
+        result   = parse_json_response(response_text)
+        score    = float(result.get("score", 10))
+        category = result.get("category", "HIGH" if score >= 85 else "MODERATE" if score >= 50 else "LOW")
+        factors  = sanitize_factors(result.get("factors", {}))
+        reasoning= result.get("reasoning", "")
     except Exception as e:
-        print("PLease Is it coming here", e)
-        # Fallback to rule-based if Ollama unavailable
-        score = 10.0
-        factors = {}
-        if conditions: score += min(len(conditions) * 10, 30); factors["chronic_conditions"] = f"{len(conditions)} condition(s)"
-        critical = [l for l in lab_severities if l.get("severity") == "CRITICAL"]
-        if critical: score += min(len(critical) * 20, 40); factors["critical_labs"] = f"{len(critical)} critical result(s)"
-        if len(allergies) > 3: score += 5; factors["allergies"] = f"{len(allergies)} allergies"
+        logger.warning(f"AI risk scoring failed ({e}), falling back to clinical rules")
+        score = 10.0; factors = {}; model_used = "rule-fallback"; reasoning = "AI unavailable — rule-based scoring used"
+        HIGH = ["diabetes","kidney disease","ckd","heart failure","cancer","copd","hiv","cirrhosis","stroke"]
+        MOD  = ["hypertension","asthma","obesity","depression","thyroid","arthritis"]
+        for c in conditions:
+            cl = c.lower()
+            if any(h in cl for h in HIGH):  score += 20; factors[c] = f"Serious condition: {c}"
+            elif any(m in cl for m in MOD): score += 10; factors[c] = f"Chronic condition: {c}"
+            else:                            score += 5;  factors[c] = f"Condition noted: {c}"
+        for lab in labs:
+            sev = lab.get("severity", "")
+            name = lab.get("test", "lab")
+            if sev == "CRITICAL":  score += 20; factors[f"lab_{name}"] = f"CRITICAL: {name}"
+            elif sev == "ABNORMAL": score += 7;  factors[f"lab_{name}"] = f"Abnormal: {name}"
+        if len(conditions) >= 3:
+            score += 10; factors["comorbidities"] = f"Multiple comorbidities ({len(conditions)} conditions)"
+        score = min(score, 100)
         category = "HIGH" if score >= 85 else "MODERATE" if score >= 50 else "LOW"
-        model_used = "rule-based-fallback"
 
     latency = int((time.time() - start) * 1000)
-    log_ai_call("/api/patient-risk", model_used, json.dumps(data)[:300], f"score={score}", latency)
+    log_ai_call("/api/patient-risk", model_used, json.dumps(data)[:300], f"score={score:.1f}", latency)
+    return {"score": round(score, 1), "category": category, "factors": factors,
+            "reasoning": reasoning, "model_used": model_used}
 
-    return {
-        "score": score,
-        "factors": factors,
-        "category": category,
-        "model_used": model_used,
-    }
-# ─── RAG Query ────────────────────────────────────────────────────────────────
 
+# ── RAG Query ──────────────────────────────────────────────────────────────────
 @app.post("/api/rag-query")
 async def rag_query(request: RAGQueryRequest):
     start = time.time()
-
-    # Query vector embeddings from PGVector (via raw SQL through SQLAlchemy)
     citations = []
     context = ""
-
     if engine and SessionLocal:
         try:
-            from sqlalchemy import text
-            # Get embedding for query (simplified - in production use proper embedding model)
+            from sqlalchemy import text as sql_text
             db = SessionLocal()
-
-            # Semantic search using cosine similarity on pgvector
-            # Note: In production, generate real embeddings via embedding model API
-            result = db.execute(text("""
-                SELECT chunk_text, document_id, chunk_index
-                FROM rag.vector_embeddings
-                ORDER BY created_at DESC
-                LIMIT :limit
-            """), {"limit": request.top_k})
-
-            rows = result.fetchall()
+            rows = db.execute(sql_text(
+                "SELECT chunk_text, document_id, chunk_index "
+                "FROM rag.vector_embeddings ORDER BY created_at DESC LIMIT :limit"),
+                {"limit": request.top_k}).fetchall()
             for row in rows:
                 context += f"\n\n{row[0]}"
                 citations.append({"documentId": str(row[1]), "chunkIndex": row[2], "excerpt": row[0][:200]})
@@ -560,94 +750,52 @@ async def rag_query(request: RAGQueryRequest):
         except Exception as e:
             logger.warning(f"Vector search failed: {e}")
 
-    system_prompt = """You are a clinical knowledge assistant helping healthcare professionals.
-You provide evidence-based information from medical guidelines.
-Always cite your sources and add appropriate clinical disclaimers.
-Never make definitive diagnostic or treatment decisions - provide information for clinical decision support only."""
-
-    if context:
-        prompt = f"""Based on the following clinical guidelines, answer the question.
-
-Guidelines Context:
-{context[:3000]}
-
-Question: {request.query}
-
-Provide a comprehensive answer with citations. Return JSON:
-{{"answer": "your answer", "citations": [referenced sections], "confidence": 0.0-1.0}}"""
-    else:
-        prompt = f"""Answer this clinical question based on general medical knowledge:
-{request.query}
-
-Note: No specific guidelines are loaded. Providing general medical knowledge.
-Return JSON: {{"answer": "your answer", "citations": [], "confidence": 0.5}}"""
-
+    system_prompt = ("You are a clinical knowledge assistant for healthcare professionals. "
+                     "Provide evidence-based information. Always add clinical disclaimers. "
+                     "Return valid JSON only.")
+    prompt = (
+        (f"Using these clinical guidelines:\n{context[:3000]}\n\n" if context else "") +
+        f"Answer this clinical question: {request.query}\n\n"
+        f'Return JSON: {{"answer": "comprehensive answer", "citations": [], "confidence": 0.0-1.0}}'
+    )
     try:
-        result = await call_ollama(prompt, system_prompt=system_prompt, timeout=60)
-        cleaned = result.strip().lstrip("```json").rstrip("```").strip()
-        data = json.loads(cleaned)
-
+        result, model_used = await call_ai(prompt, system_prompt=system_prompt, timeout=60)
+        data = parse_json_response(result)
         latency = (time.time() - start) * 1000
-        log_ai_call("/api/rag-query", OLLAMA_MODEL, request.query[:200], data.get("answer", "")[:300], latency)
-
-        return {
-            "answer": data.get("answer", ""),
-            "citations": citations or data.get("citations", []),
-            "model_used": OLLAMA_MODEL,
-            "latency_ms": int(latency),
-        }
+        log_ai_call("/api/rag-query", model_used, request.query[:200], data.get("answer", "")[:300], latency)
+        return {"answer": data.get("answer", ""), "citations": citations or data.get("citations", []),
+                "model_used": model_used, "latency_ms": int(latency)}
     except Exception as e:
         latency = (time.time() - start) * 1000
-        log_ai_call("/api/rag-query", OLLAMA_MODEL, request.query[:200], None, latency, str(e))
+        log_ai_call("/api/rag-query", EFFECTIVE_PROVIDER, request.query[:200], None, latency, str(e))
         raise HTTPException(status_code=502, detail=f"RAG query failed: {str(e)}")
 
 
-# ─── Document Embedding ────────────────────────────────────────────────────────
-
+# ── Document Embedding ─────────────────────────────────────────────────────────
 @app.post("/api/embed-document")
 async def embed_document(request: EmbedDocumentRequest):
-    """
-    Chunks a document and stores embeddings in PGVector.
-    In production, use a proper embedding model (e.g., text-embedding-ada-002 or local model).
-    """
     if not engine or not SessionLocal:
-        return {"message": "Database not configured. Embeddings skipped.", "chunks": 0}
-
-    # Chunk the document (simple paragraph splitting)
+        return {"message": "Database not configured.", "chunks": 0}
     chunks = [c.strip() for c in request.content.split("\n\n") if len(c.strip()) > 50]
-
     if not chunks:
         return {"message": "No content to embed.", "chunks": 0}
-
     stored = 0
     try:
-        from sqlalchemy import text
+        from sqlalchemy import text as sql_text
         db = SessionLocal()
-
-        for i, chunk in enumerate(chunks[:50]):  # Max 50 chunks per document
-            # In production: generate real embedding via API
-            # Placeholder: store chunk with zero vector (1536 dimensions)
+        for i, chunk in enumerate(chunks[:50]):
             zero_vector = "[" + ",".join(["0.0"] * 1536) + "]"
-
-            db.execute(text("""
-                INSERT INTO rag.vector_embeddings (id, document_id, chunk_index, chunk_text, embedding)
-                VALUES (gen_random_uuid(), :doc_id::uuid, :chunk_idx, :chunk_text, :embedding::vector)
-                ON CONFLICT DO NOTHING
-            """), {
-                "doc_id": request.documentId,
-                "chunk_idx": i,
-                "chunk_text": chunk[:2000],
-                "embedding": zero_vector,
-            })
+            db.execute(sql_text(
+                "INSERT INTO rag.vector_embeddings "
+                "(id, document_id, chunk_index, chunk_text, embedding) "
+                "VALUES (gen_random_uuid(), :doc_id::uuid, :idx, :text, :emb::vector) "
+                "ON CONFLICT DO NOTHING"),
+                {"doc_id": request.documentId, "idx": i, "text": chunk[:2000], "emb": zero_vector})
             stored += 1
-
         db.commit()
         db.close()
-        logger.info(f"Embedded {stored} chunks for document {request.documentId}")
     except Exception as e:
-        logger.error(f"Embedding failed: {e}")
         return {"message": f"Embedding failed: {str(e)}", "chunks": 0}
-
     return {"message": "Document embedded.", "chunks": stored, "documentId": request.documentId}
 
 

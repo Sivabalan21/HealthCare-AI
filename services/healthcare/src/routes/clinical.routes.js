@@ -7,6 +7,7 @@ const { requireAnyRole } = require('../middleware/auth.middleware');
 const {
   createConsultation, listConsultations, createOrUpdateNote, transcribeNote,
   confirmNote, suggestICD, saveDiagnosis, addPrescription, getConsultation,
+  getPatientSummary,
 } = require('../controllers/clinical.controller');
 
 const router = express.Router();
@@ -31,6 +32,8 @@ router.post('/consultations/:id/notes', requireAnyRole('Doctor', 'Senior Doctor'
   body('objective').optional().trim(),
   body('assessment').optional().trim(),
   body('plan').optional().trim(),
+  body('doctorNotes').optional().trim(),
+  body('appointmentId').optional().isUUID(),
 ], validate, createOrUpdateNote);
 
 router.post('/consultations/:id/notes/transcribe', requireAnyRole('Doctor', 'Senior Doctor', 'Nurse'), [
@@ -61,5 +64,8 @@ router.post('/consultations/:id/prescriptions', requireAnyRole('Doctor', 'Senior
   body('frequency').trim().notEmpty(),
   body('duration').trim().notEmpty(),
 ], validate, addPrescription);
+
+router.get('/summary/:patientId', requireAnyRole('Admin', 'Doctor', 'Senior Doctor', 'Nurse'),
+  [param('patientId').notEmpty()], validate, getPatientSummary);
 
 module.exports = router;

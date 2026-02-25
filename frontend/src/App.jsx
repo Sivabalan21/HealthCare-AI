@@ -21,6 +21,7 @@ import ImagingPage from './pages/imaging/ImagingPage';
 import ImagingUploadPage from './pages/imaging/ImagingUploadPage';
 import BillingPage from './pages/billing/BillingPage';
 import InvoiceCreatePage from './pages/billing/InvoiceCreatePage';
+import DischargePage from './pages/discharge/DischargePage';
 import AlertsPage from './pages/alerts/AlertsPage';
 import RAGPage from './pages/rag/RAGPage';
 import AdminPage from './pages/admin/AdminPage';
@@ -69,6 +70,8 @@ function AppRoutes() {
         {/* Billing Module */}
         <Route path="billing" element={<ProtectedRoute allowedRoles={['Admin', 'Billing', 'Doctor', 'Senior Doctor']}><BillingPage /></ProtectedRoute>} />
         <Route path="billing/invoice/new" element={<ProtectedRoute allowedRoles={['Admin', 'Billing']}><InvoiceCreatePage /></ProtectedRoute>} />
+
+        <Route path="discharge" element={<ProtectedRoute allowedRoles={['Admin', 'Doctor', 'Senior Doctor', 'Nurse']}><DischargePage /></ProtectedRoute>} />
 
         {/* Alerts Module */}
         <Route path="alerts" element={<ProtectedRoute allowedRoles={['Admin', 'Doctor', 'Senior Doctor', 'Nurse']}><AlertsPage /></ProtectedRoute>} />

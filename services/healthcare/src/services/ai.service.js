@@ -6,7 +6,7 @@ const logger = require('../utils/logger');
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://ai-service:8000';
 const OFFLINE_MODE = process.env.OFFLINE_MODE === 'true';
 
-async function callAI(endpoint, payload, timeoutMs = 300000) {
+async function callAI(endpoint, payload, timeoutMs = 30000) {
   try {
     const response = await axios.post(`${AI_SERVICE_URL}${endpoint}`, payload, { timeout: timeoutMs });
     return { success: true, data: response.data };
@@ -58,4 +58,11 @@ async function queryRAG(query, topK = 5) {
   return callAI('/api/rag-query', { query, top_k: topK });
 }
 
-module.exports = { transcribeAudio, suggestICDCodes, computeNoShowRisk, analyzeImage, computePatientRisk, queryRAG };
+/**
+ * Generates a holistic AI patient summary from all available data
+ */
+async function generatePatientSummary(patientData) {
+  return callAI('/api/patient-summary', { patient_data: patientData }, 45000);
+}
+
+module.exports = { transcribeAudio, suggestICDCodes, computeNoShowRisk, analyzeImage, computePatientRisk, queryRAG, generatePatientSummary };

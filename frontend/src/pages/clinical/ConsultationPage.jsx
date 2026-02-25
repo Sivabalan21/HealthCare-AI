@@ -6,7 +6,7 @@ import { useAuth } from '../../context/AuthContext';
 import {
   ArrowLeft, Loader2, CheckCircle2, AlertCircle, Lightbulb,
   Mic, Square, FileCheck, Pill, User, Clock, Save,
-  FileText, ChevronDown, ChevronUp, Hash, NotebookPen
+  FileText, ChevronDown, ChevronUp, Hash, NotebookPen, Sparkles, X
 } from 'lucide-react';
 
 // ─── Recording states ──────────────────────────────────────────────────────────
@@ -82,6 +82,9 @@ export default function ConsultationPage() {
   const [alert, setAlert]           = useState({ type: '', msg: '' });
   const [showRx, setShowRx]         = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryResult, setSummaryResult]   = useState(null);
+  const [showSummary, setShowSummary]       = useState(false);
   const [rxForm, setRxForm]         = useState({
     medicationName: '', dosage: '', frequency: '', duration: '', instructions: '',
   });
@@ -275,14 +278,52 @@ export default function ConsultationPage() {
             )}
           </div>
         </div>
-        {isDoctor && !isConfirmed && (
-          <button onClick={handleConfirm} disabled={confirming}
-            className="btn-primary bg-green-600 hover:bg-green-700 border-0 flex items-center gap-2 text-sm flex-shrink-0">
-            {confirming ? <Loader2 size={14} className="animate-spin" /> : <FileCheck size={14} />}
-            Confirm & Close
-          </button>
-        )}
+        <div className="flex items-center gap-2 flex-shrink-0">
+          {patient && (
+            <button
+              onClick={async () => {
+                setSummaryLoading(true); setSummaryResult(null); setShowSummary(true);
+                try { const r = await clinicalAPI.generateSummary(patient.id); setSummaryResult(r); }
+                catch (e) { setSummaryResult({ error: e.response?.data?.error || e.message }); }
+                setSummaryLoading(false);
+              }}
+              disabled={summaryLoading}
+              className="btn-secondary flex items-center gap-1 text-sm bg-purple-50 border-purple-200 text-purple-700 hover:bg-purple-100">
+              {summaryLoading ? <><Loader2 size={13} className="animate-spin" />Loading...</> : <><Sparkles size={13} />Patient Summary</>}
+            </button>
+          )}
+          {isDoctor && !isConfirmed && (
+            <button onClick={handleConfirm} disabled={confirming}
+              className="btn-primary bg-green-600 hover:bg-green-700 border-0 flex items-center gap-2 text-sm">
+              {confirming ? <Loader2 size={14} className="animate-spin" /> : <FileCheck size={14} />}
+              Confirm & Close
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* ── AI Patient Summary Panel ── */}
+      {showSummary && (
+        <div className="card border border-purple-200 bg-purple-50">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-semibold text-purple-900 flex items-center gap-2">
+              <Sparkles size={16} className="text-purple-600" /> AI Patient Summary
+              {summaryResult?.model_used && <span className="text-xs font-normal text-purple-500">· {summaryResult.model_used}</span>}
+            </h3>
+            <button onClick={() => { setShowSummary(false); setSummaryResult(null); }}
+              className="text-purple-400 hover:text-purple-700"><X size={16} /></button>
+          </div>
+          {summaryLoading && (
+            <div className="flex items-center gap-2 text-purple-600 text-sm">
+              <Loader2 size={16} className="animate-spin" /> Analyzing patient data...
+            </div>
+          )}
+          {summaryResult?.error && <p className="text-danger-600 text-sm">{summaryResult.error}</p>}
+          {summaryResult?.summary && (
+            <div className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">{summaryResult.summary}</div>
+          )}
+        </div>
+      )}
 
       {/* ── Alert banner ── */}
       {alert.msg && (

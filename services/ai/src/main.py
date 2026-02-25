@@ -216,56 +216,17 @@ async def _groq(prompt, system_prompt=None, timeout=60):
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
     messages.append({"role": "user", "content": prompt})
-    print("Success, it's coming here")
     async with httpx.AsyncClient(timeout=timeout) as client:
         r = await client.post(
             "https://api.groq.com/openai/v1/chat/completions",
             headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-            json={"model": GROQ_MODEL, "messages": messages, "temperature": 0.1, "max_tokens": 1024},
+            json={"model": GROQ_MODEL, "messages": messages, "temperature": 0.1, "max_tokens": 2048},
         )
         if r.status_code != 200:
             logger.error(f"Groq error {r.status_code}: {r.text}")
-        r.raise_for_status()
+            raise HTTPException(status_code=502, detail=f"Groq API error {r.status_code}: {r.text[:300]}")
         return r.json()["choices"][0]["message"]["content"], f"groq/{GROQ_MODEL}"
 
-async def _groq_vision(image_base64: str, prompt: str, timeout: int = 120):
-    import base64
-    from groq import Groq
-    import os
-    import asyncio
-
-    client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"}} 
-            ],
-        }
-    ]
-
-    loop = asyncio.get_running_loop()
-
-    def call_sync():
-        try:
-            return client.chat.completions.create(
-                messages=messages,
-                model="meta-llama/llama-4-scout-17b-16e-instruct",  # image-to-text capable llava-v1.5-7b
-                timeout=timeout
-            )
-        except Exception as e:
-            print(f"Groq API synchronous call failed: {e}")
-            raise
-
-    print("Calling Groq API...")
-    chat_completion = await loop.run_in_executor(None, call_sync)
-    print("Groq API call completed!")
-
-    content = chat_completion.choices[0].message.content
-    print("Response:", content)
-
-    return content, "groq-vision/llava-v1.5-7b-4096-preview"
 
 # ── Anthropic ──────────────────────────────────────────────────────────────────
 async def _anthropic(prompt, system_prompt=None, timeout=60):
@@ -431,6 +392,44 @@ async def _medgemma_vision_ollama(image_base64: str, prompt: str, timeout: int =
     except Exception as e:
         raise NotImplementedError(f"MedGemma vision failed: {e}. Run: ollama pull alibayram/medgemma:4b")
 
+async def _groq_vision(image_base64: str, prompt: str, timeout: int = 120):
+    import base64
+    from groq import Groq
+    import os
+    import asyncio
+
+    client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"}} 
+            ],
+        }
+    ]
+
+    loop = asyncio.get_running_loop()
+
+    def call_sync():
+        try:
+            return client.chat.completions.create(
+                messages=messages,
+                model="meta-llama/llama-4-scout-17b-16e-instruct",  # image-to-text capable llava-v1.5-7b
+                timeout=timeout
+            )
+        except Exception as e:
+            print(f"Groq API synchronous call failed: {e}")
+            raise
+
+    print("Calling Groq API...")
+    chat_completion = await loop.run_in_executor(None, call_sync)
+    print("Groq API call completed!")
+
+    content = chat_completion.choices[0].message.content
+    print("Response:", content)
+
+    return content, "groq-vision/llava-v1.5-7b-4096-preview"
 
 # ── JSON Parser ────────────────────────────────────────────────────────────────
 def parse_json_response(text: str) -> dict:
@@ -713,10 +712,18 @@ IMPORTANT: AI-assisted analysis only. A qualified radiologist must review and co
 @app.post("/api/patient-risk")
 async def patient_risk(request: PatientRiskRequest):
     start = time.time()
-    data       = request.patient_data
-    conditions = data.get("chronicConditions", [])
-    allergies  = data.get("allergies", [])
-    labs       = data.get("recentLabSeverities", [])
+    data          = request.patient_data
+    conditions    = data.get("chronicConditions", [])
+    allergies     = data.get("allergies", [])
+    labs          = data.get("recentLabSeverities", [])
+    imaging_risks = data.get("imagingRisks", [])
+    missed_fu     = data.get("missedFollowups", 0)
+    assessments   = data.get("recentAssessments", [])
+
+    critical_labs   = [l for l in labs if l.get("severity") == "CRITICAL"]
+    abnormal_labs   = [l for l in labs if l.get("severity") == "ABNORMAL"]
+    critical_imaging = [i for i in imaging_risks if i.get("riskLevel") in ("HIGH", "CRITICAL")]
+    has_critical_findings = any(i.get("criticalFindings") for i in imaging_risks)
 
     system_prompt = ("You are a clinical risk assessment AI trained on medical literature "
                      "and patient outcome data. Provide evidence-based, clinically accurate "
@@ -724,9 +731,12 @@ async def patient_risk(request: PatientRiskRequest):
     prompt = f"""Perform a clinical risk assessment for this patient.
 
 Patient Data:
-- Chronic Conditions : {conditions or 'None'}
-- Known Allergies    : {allergies or 'None'}
-- Recent Lab Results : {labs or 'None'}
+- Chronic Conditions  : {conditions or 'None'}
+- Known Allergies     : {allergies or 'None'}
+- Recent Lab Results  : {labs or 'None'}
+- Imaging Risk Levels : {imaging_risks or 'None'}
+- Missed Follow-ups   : {missed_fu}
+- Recent Assessments  : {assessments[:3] if assessments else 'None'}
 
 Return JSON:
 {{
@@ -736,47 +746,122 @@ Return JSON:
   "reasoning": "brief overall clinical reasoning (1-2 sentences)"
 }}
 
-Scoring guide:
+Scoring guide (be objective — add each component independently):
   Base score = 10
   +20 per serious condition  (diabetes, CKD, heart failure, cancer, COPD, HIV, cirrhosis, stroke)
   +10 per moderate condition (hypertension, asthma, obesity, depression, thyroid disease)
-  +20 per CRITICAL lab result
-  +7  per ABNORMAL lab result
-  +10 for life-threatening allergy
+  +25 per CRITICAL lab result
+  +10 per ABNORMAL lab result
+  +25 for HIGH or CRITICAL imaging risk level
+  +15 for critical imaging findings text present
+  +10 for life-threatening allergy (penicillin, latex, contrast, nuts)
   +10 if 3 or more conditions (compounding risk)
-  Cap at 100  |  HIGH >= 85  |  MODERATE >= 50  |  LOW < 50"""
+  +5  per missed follow-up (max +20)
+  Cap at 100  |  HIGH >= 75  |  MODERATE >= 45  |  LOW < 45
+
+Current patient has: {len(critical_labs)} CRITICAL lab(s), {len(abnormal_labs)} ABNORMAL lab(s), {len(critical_imaging)} high/critical imaging finding(s), {missed_fu} missed follow-up(s), {len(conditions)} chronic condition(s).
+Compute accurately — do NOT return 50-60 if there are critical findings."""
 
     try:
         response_text, model_used = await call_ai(prompt, system_prompt=system_prompt, timeout=60)
         result   = parse_json_response(response_text)
         score    = float(result.get("score", 10))
-        category = result.get("category", "HIGH" if score >= 85 else "MODERATE" if score >= 50 else "LOW")
+        category = result.get("category", "HIGH" if score >= 75 else "MODERATE" if score >= 45 else "LOW")
         factors  = sanitize_factors(result.get("factors", {}))
         reasoning= result.get("reasoning", "")
     except Exception as e:
         logger.warning(f"AI risk scoring failed ({e}), falling back to clinical rules")
         score = 10.0; factors = {}; model_used = "rule-fallback"; reasoning = "AI unavailable — rule-based scoring used"
-        HIGH = ["diabetes","kidney disease","ckd","heart failure","cancer","copd","hiv","cirrhosis","stroke"]
-        MOD  = ["hypertension","asthma","obesity","depression","thyroid","arthritis"]
+        HIGH_CONDITIONS = ["diabetes","kidney disease","ckd","heart failure","cancer","copd","hiv","cirrhosis","stroke","renal failure","liver failure","sepsis"]
+        MOD_CONDITIONS  = ["hypertension","asthma","obesity","depression","thyroid","arthritis","anxiety","epilepsy","migraine"]
         for c in conditions:
             cl = c.lower()
-            if any(h in cl for h in HIGH):  score += 20; factors[c] = f"Serious condition: {c}"
-            elif any(m in cl for m in MOD): score += 10; factors[c] = f"Chronic condition: {c}"
-            else:                            score += 5;  factors[c] = f"Condition noted: {c}"
+            if any(h in cl for h in HIGH_CONDITIONS):  score += 20; factors[c] = f"Serious condition: {c}"
+            elif any(m in cl for m in MOD_CONDITIONS): score += 10; factors[c] = f"Chronic condition: {c}"
+            else:                                       score += 5;  factors[c] = f"Condition noted: {c}"
         for lab in labs:
-            sev = lab.get("severity", "")
-            name = lab.get("test", "lab")
-            if sev == "CRITICAL":  score += 20; factors[f"lab_{name}"] = f"CRITICAL: {name}"
-            elif sev == "ABNORMAL": score += 7;  factors[f"lab_{name}"] = f"Abnormal: {name}"
+            sev = lab.get("severity", ""); name = lab.get("test", "lab")
+            if sev == "CRITICAL":  score += 25; factors[f"lab_{name}"] = f"CRITICAL lab value: {name}"
+            elif sev == "ABNORMAL": score += 10; factors[f"lab_{name}"] = f"Abnormal lab: {name}"
+        for img in imaging_risks:
+            rl = img.get("riskLevel", ""); mod = img.get("modality", "imaging")
+            if rl in ("HIGH", "CRITICAL"): score += 25; factors[f"imaging_{mod}"] = f"High-risk imaging: {mod}"
+            elif rl == "MODERATE":         score += 10; factors[f"imaging_{mod}"] = f"Moderate-risk imaging: {mod}"
+            if img.get("criticalFindings"): score += 15; factors[f"critical_finding_{mod}"] = f"Critical finding: {img['criticalFindings'][:80]}"
         if len(conditions) >= 3:
             score += 10; factors["comorbidities"] = f"Multiple comorbidities ({len(conditions)} conditions)"
+        if missed_fu > 0:
+            fu_score = min(missed_fu * 5, 20); score += fu_score
+            factors["missed_followups"] = f"{missed_fu} missed follow-up(s)"
         score = min(score, 100)
-        category = "HIGH" if score >= 85 else "MODERATE" if score >= 50 else "LOW"
+        category = "HIGH" if score >= 75 else "MODERATE" if score >= 45 else "LOW"
 
     latency = int((time.time() - start) * 1000)
     log_ai_call("/api/patient-risk", model_used, json.dumps(data)[:300], f"score={score:.1f}", latency)
     return {"score": round(score, 1), "category": category, "factors": factors,
             "reasoning": reasoning, "model_used": model_used}
+
+
+# ── Patient Summary ────────────────────────────────────────────────────────────
+class PatientSummaryRequest(BaseModel):
+    patient_data: dict
+
+@app.post("/api/patient-summary")
+async def patient_summary(request: PatientSummaryRequest):
+    start = time.time()
+    data = request.patient_data
+    patient_name = data.get("name", "the patient")
+    age = data.get("age", "unknown age")
+    gender = data.get("gender", "")
+    conditions = data.get("chronicConditions", [])
+    allergies = data.get("allergies", [])
+    recent_labs = data.get("recentLabs", [])
+    imaging_findings = data.get("imagingFindings", [])
+    recent_consultations = data.get("recentConsultations", [])
+    missed_followups = data.get("missedFollowups", 0)
+
+    conditions_str = ", ".join(conditions) if conditions else "none recorded"
+    allergies_str = ", ".join(allergies) if allergies else "none recorded"
+    labs_str = "\n".join([f"- {l.get('test','')}: {l.get('value','')} {l.get('unit','')} ({l.get('severity','NORMAL')})" for l in recent_labs[:10]]) or "No recent lab results"
+    imaging_str = "\n".join([f"- {i.get('modality','')} {i.get('bodyRegion','')}: {i.get('impression','')[:200]} [Risk: {i.get('riskLevel','UNKNOWN')}]" for i in imaging_findings[:5]]) or "No imaging studies"
+    consult_str = "\n".join([f"- {c.get('date','')}: {c.get('chiefComplaint','')} — {c.get('assessment','')[:150]}" for c in recent_consultations[:5]]) or "No recent consultations"
+
+    prompt = f"""You are an expert clinical AI. Generate a concise, structured patient pre-consultation summary for a doctor.
+
+PATIENT: {patient_name}, {age}, {gender}
+CHRONIC CONDITIONS: {conditions_str}
+ALLERGIES: {allergies_str}
+MISSED FOLLOW-UPS: {missed_followups}
+
+RECENT LAB RESULTS:
+{labs_str}
+
+IMAGING FINDINGS:
+{imaging_str}
+
+RECENT CONSULTATIONS:
+{consult_str}
+
+Write a structured summary with these sections:
+1. CLINICAL OVERVIEW (2-3 sentences)
+2. ACTIVE CONCERNS (bullet points for critical/abnormal labs, high-risk imaging, unmanaged conditions)
+3. MEDICATIONS & ALLERGIES (brief)
+4. RECOMMENDED FOCUS FOR TODAY'S VISIT (2-3 specific, actionable points)
+
+Be concise. Flag anything urgent. Do not repeat raw numbers that are already listed — synthesize and interpret."""
+
+    try:
+        answer, model_used = await call_ai(prompt, timeout=45)
+    except HTTPException as e:
+        model_used = "error"
+        answer = f"Summary generation failed: {e.detail}"
+    except Exception as e:
+        model_used = "error"
+        answer = f"Summary generation failed: {str(e)}"
+
+    latency = int((time.time() - start) * 1000)
+    log_ai_call("/api/patient-summary", model_used, f"patient={patient_name}", answer[:200], latency)
+    return {"summary": answer, "model_used": model_used, "processing_ms": latency}
 
 
 # ── RAG Query ──────────────────────────────────────────────────────────────────

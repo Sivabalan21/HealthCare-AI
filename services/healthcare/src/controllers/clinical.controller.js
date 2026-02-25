@@ -2,7 +2,8 @@
 
 const { prisma } = require('../utils/prisma');
 const { AppError } = require('../middleware/errorHandler');
-const { transcribeAudio, suggestICDCodes } = require('../services/ai.service');
+const { transcribeAudio, suggestICDCodes, generatePatientSummary } = require('../services/ai.service');
+const { decryptPatient } = require('../utils/encryption');
 const logger = require('../utils/logger');
 
 /**
@@ -48,14 +49,28 @@ async function listConsultations(req, res) {
       where,
       skip,
       take: parseInt(limit),
-      include: { clinicalNotes: { select: { id: true, isConfirmedByDoctor: true, version: true } } },
+      include: {
+        clinicalNotes: { select: { id: true, isConfirmedByDoctor: true, version: true, doctorNotes: true } },
+        patient: { select: { id: true, mrn: true, firstNameEncrypted: true, lastNameEncrypted: true } },
+      },
       orderBy: { consultedAt: 'desc' },
     }),
     prisma.consultation.count({ where }),
   ]);
 
+  // Decrypt patient PHI before sending to frontend
+  const decryptedItems = items.map((item) => ({
+    ...item,
+    patient: item.patient ? {
+      id: item.patient.id,
+      mrn: item.patient.mrn,
+      firstName: item.patient.firstNameEncrypted ? (() => { try { return require('../utils/encryption').decrypt(item.patient.firstNameEncrypted); } catch { return ''; } })() : '',
+      lastName: item.patient.lastNameEncrypted ? (() => { try { return require('../utils/encryption').decrypt(item.patient.lastNameEncrypted); } catch { return ''; } })() : '',
+    } : null,
+  }));
+
   return res.json({
-    data: items,
+    data: decryptedItems,
     pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / parseInt(limit)) },
   });
 }
@@ -64,7 +79,7 @@ async function listConsultations(req, res) {
  * POST /api/clinical/consultations/:id/notes
  */
 async function createOrUpdateNote(req, res) {
-  const { subjective, objective, assessment, plan } = req.body;
+  const { subjective, objective, assessment, plan, doctorNotes, appointmentId } = req.body;
   const { id: consultationId } = req.params;
 
   const consultation = await prisma.consultation.findUnique({ where: { id: consultationId } });
@@ -96,7 +111,8 @@ async function createOrUpdateNote(req, res) {
         objective,
         assessment,
         plan,
-        isConfirmedByDoctor: false, // Reset confirmation on edit
+        doctorNotes: doctorNotes !== undefined ? doctorNotes : existing.doctorNotes,
+        isConfirmedByDoctor: false,
         version: { increment: 1 },
       },
       include: { diagnosisCodes: true },
@@ -112,6 +128,7 @@ async function createOrUpdateNote(req, res) {
       objective,
       assessment,
       plan,
+      doctorNotes: doctorNotes || null,
       version: 1,
     },
     include: { diagnosisCodes: true },
@@ -278,17 +295,131 @@ async function getConsultation(req, res) {
   const consultation = await prisma.consultation.findUnique({
     where: { id: req.params.id },
     include: {
-      clinicalNotes: { include: { diagnosisCodes: true } },
+      clinicalNotes: { include: { diagnosisCodes: true, versions: { orderBy: { createdAt: 'desc' }, take: 5 } } },
       prescriptions: true,
       aiLogs: { orderBy: { createdAt: 'desc' }, take: 20 },
+      patient: { select: { id: true, mrn: true, firstNameEncrypted: true, lastNameEncrypted: true, bloodGroup: true } },
     },
   });
 
   if (!consultation) throw new AppError('Consultation not found.', 404, 'NOT_FOUND');
-  return res.json(consultation);
+  
+  // Decrypt patient PHI
+  const enc = require('../utils/encryption');
+  const result = {
+    ...consultation,
+    patient: consultation.patient ? {
+      id: consultation.patient.id,
+      mrn: consultation.patient.mrn,
+      bloodGroup: consultation.patient.bloodGroup,
+      firstName: consultation.patient.firstNameEncrypted ? (() => { try { return enc.decrypt(consultation.patient.firstNameEncrypted); } catch { return ''; } })() : '',
+      lastName: consultation.patient.lastNameEncrypted ? (() => { try { return enc.decrypt(consultation.patient.lastNameEncrypted); } catch { return ''; } })() : '',
+    } : null,
+  };
+  return res.json(result);
+}
+
+/**
+ * GET /api/clinical/summary/:patientId
+ * AI-generated holistic patient summary for doctors
+ */
+async function getPatientSummary(req, res) {
+  const { patientId } = req.params;
+  const enc = require('../utils/encryption');
+
+  const patient = await prisma.patient.findFirst({
+    where: { id: patientId, isDeleted: false },
+    include: { allergies: true, chronicConditions: true },
+  });
+  if (!patient) throw new AppError('Patient not found.', 404, 'NOT_FOUND');
+
+  const firstName = patient.firstNameEncrypted ? (() => { try { return enc.decrypt(patient.firstNameEncrypted); } catch { return ''; } })() : '';
+  const lastName = patient.lastNameEncrypted ? (() => { try { return enc.decrypt(patient.lastNameEncrypted); } catch { return ''; } })() : '';
+
+  // Calculate age
+  const age = patient.dob ? `${Math.floor((Date.now() - new Date(patient.dob)) / (365.25 * 24 * 3600 * 1000))} years old` : 'unknown age';
+
+  // Gather recent labs (v2 items first, fallback to legacy)
+  const recentLabItems = await prisma.labResultItem.findMany({
+    where: { patientId },
+    orderBy: { createdAt: 'desc' },
+    take: 15,
+    select: { testName: true, valueText: true, unit: true, severity: true, abnormalFlag: true },
+  }).catch(() => []);
+
+  const legacyLabs = recentLabItems.length === 0 ? await prisma.labResult.findMany({
+    where: { patientId },
+    orderBy: { collectedAt: 'desc' },
+    take: 10,
+    select: { testName: true, resultValue: true, unit: true, severity: true },
+  }).catch(() => []) : [];
+
+  const recentLabs = recentLabItems.length > 0
+    ? recentLabItems.map((l) => ({ test: l.testName, value: l.valueText, unit: l.unit || '', severity: l.severity }))
+    : legacyLabs.map((l) => ({ test: l.testName, value: l.resultValue, unit: l.unit || '', severity: l.severity }));
+
+  // Gather imaging findings
+  const imagingFindings = await prisma.radiologyExtraction.findMany({
+    where: { study: { patientId } },
+    orderBy: { createdAt: 'desc' },
+    take: 5,
+    select: { impression: true, riskLevel: true, criticalFindings: true, study: { select: { modality: true, bodyRegion: true, studyDate: true } } },
+  }).catch(() => []);
+
+  const imagingData = imagingFindings.map((e) => ({
+    modality: e.study?.modality || '',
+    bodyRegion: e.study?.bodyRegion || '',
+    impression: e.impression || '',
+    riskLevel: e.riskLevel || 'UNKNOWN',
+    criticalFindings: e.criticalFindings || '',
+  }));
+
+  // Recent consultations
+  const recentConsultations = await prisma.consultation.findMany({
+    where: { patientId },
+    orderBy: { consultedAt: 'desc' },
+    take: 5,
+    include: { clinicalNotes: { select: { assessment: true, plan: true } } },
+  });
+
+  const consultData = recentConsultations.map((c) => ({
+    date: c.consultedAt ? new Date(c.consultedAt).toLocaleDateString() : '',
+    chiefComplaint: c.chiefComplaint || '',
+    assessment: c.clinicalNotes[0]?.assessment || '',
+  }));
+
+  // Missed follow-ups (consultations completed > 30 days ago with plan but no subsequent consult)
+  const missedFollowups = recentConsultations.filter((c) =>
+    c.status === 'COMPLETED' && c.consultedAt && (Date.now() - new Date(c.consultedAt)) > 30 * 24 * 3600 * 1000
+  ).length;
+
+  const result = await generatePatientSummary({
+    name: `${firstName} ${lastName}`.trim(),
+    age,
+    gender: patient.gender || '',
+    chronicConditions: patient.chronicConditions.map((c) => c.name),
+    allergies: patient.allergies.map((a) => a.allergen),
+    recentLabs,
+    imagingFindings: imagingData,
+    recentConsultations: consultData,
+    missedFollowups,
+  });
+
+  if (!result.success) {
+    return res.status(502).json({ error: 'Summary generation failed.', detail: result.error });
+  }
+
+  return res.json({
+    summary: result.data.summary,
+    model_used: result.data.model_used,
+    processing_ms: result.data.processing_ms,
+    patientName: `${firstName} ${lastName}`.trim(),
+    generatedAt: new Date().toISOString(),
+  });
 }
 
 module.exports = {
   createConsultation, listConsultations, createOrUpdateNote, transcribeNote,
   confirmNote, suggestICD, saveDiagnosis, addPrescription, getConsultation,
+  getPatientSummary,
 };

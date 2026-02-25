@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { patientAPI, alertsAPI } from '../../api';
-import { ArrowLeft, AlertTriangle, Pill, Activity, FileText, Plus, Loader2, Edit2, Trash2, X, Shield, Save } from 'lucide-react';
+import { patientAPI, alertsAPI, clinicalAPI } from '../../api';
+import { ArrowLeft, AlertTriangle, Pill, Activity, FileText, Plus, Loader2, Edit2, Trash2, X, Shield, Save, Sparkles } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 
 // ── Confirm Delete Button ────────────────────────────────────────────────────
@@ -365,6 +365,9 @@ export default function PatientDetailPage() {
   const [computingRisk, setComputingRisk] = useState(false);
   const [riskResult, setRiskResult] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryResult, setSummaryResult] = useState(null);
+  const [showSummary, setShowSummary] = useState(false);
 
   const { data: patient, isLoading, error } = useQuery({
     queryKey: ['patient', id],
@@ -381,6 +384,13 @@ export default function PatientDetailPage() {
     try { const result = await alertsAPI.computeRisk(id); setRiskResult(result); }
     catch (e) { console.error('Risk failed', e); }
     setComputingRisk(false);
+  };
+
+  const handleGetSummary = async () => {
+    setSummaryLoading(true); setSummaryResult(null); setShowSummary(true);
+    try { const result = await clinicalAPI.generateSummary(id); setSummaryResult(result); }
+    catch (e) { setSummaryResult({ error: 'Summary generation failed. ' + (e.response?.data?.error || e.message) }); }
+    setSummaryLoading(false);
   };
 
   if (isLoading) return <div className="flex items-center justify-center h-64"><Loader2 className="animate-spin text-primary-600" size={32} /></div>;
@@ -401,6 +411,14 @@ export default function PatientDetailPage() {
           <p className="text-gray-500 text-sm font-mono">MRN: {patient.mrn} · <span className={patient.isActive ? 'text-success-600' : 'text-danger-500'}>{patient.isActive ? 'Active' : 'Inactive'}</span></p>
         </div>
         <div className="ml-auto flex gap-2 flex-wrap">
+          <button onClick={handleGetSummary} disabled={summaryLoading}
+            className="btn-secondary flex items-center gap-1 text-sm bg-purple-50 border-purple-200 text-purple-700 hover:bg-purple-100">
+            {summaryLoading ? <><Loader2 size={13} className="animate-spin" />Generating...</> : <><Sparkles size={13} />AI Summary</>}
+          </button>
+          <button onClick={() => navigate('/discharge', { state: { patient } })}
+            className="btn-secondary flex items-center gap-1 text-sm">
+            <FileText size={13} /> Discharge Summary
+          </button>
           <button onClick={handleComputeRisk} disabled={computingRisk} className="btn-secondary flex items-center gap-1 text-sm">
             {computingRisk ? <><Loader2 size={13} className="animate-spin" />Computing...</> : <><Activity size={13} />Compute Risk</>}
           </button>
@@ -432,7 +450,39 @@ export default function PatientDetailPage() {
               {Object.values(riskResult.riskScore.factors).map((v, i) => <p key={i} className="text-xs">• {v}</p>)}
             </div>
           )}
-          {riskResult.riskScore?.reasoning && <p className="text-xs mt-1 italic opacity-70">{riskResult.riskScore.reasoning}</p>}
+          {riskResult.dataSources && (
+            <p className="text-xs mt-2 opacity-60">
+              Analyzed: {riskResult.dataSources.labCount} lab results · {riskResult.dataSources.imagingCount} imaging studies · {riskResult.dataSources.notesCount} notes · {riskResult.dataSources.missedFollowups} missed follow-ups
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* AI Patient Summary Panel */}
+      {showSummary && (
+        <div className="card border border-purple-200 bg-purple-50">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-semibold text-purple-900 flex items-center gap-2">
+              <Sparkles size={16} className="text-purple-600" /> AI Patient Summary
+              {summaryResult && <span className="text-xs font-normal text-purple-500">· {summaryResult.model_used}</span>}
+            </h3>
+            <button onClick={() => { setShowSummary(false); setSummaryResult(null); }}
+              className="text-purple-400 hover:text-purple-700"><X size={16} /></button>
+          </div>
+          {summaryLoading && (
+            <div className="flex items-center gap-2 text-purple-600 text-sm">
+              <Loader2 size={16} className="animate-spin" /> Analyzing patient data...
+            </div>
+          )}
+          {summaryResult?.error && (
+            <p className="text-danger-600 text-sm">{summaryResult.error}</p>
+          )}
+          {summaryResult?.summary && (
+            <div className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">{summaryResult.summary}</div>
+          )}
+          {summaryResult && (
+            <p className="text-xs text-purple-400 mt-3">Generated at {new Date(summaryResult.generatedAt).toLocaleTimeString()} · {summaryResult.processing_ms}ms</p>
+          )}
         </div>
       )}
 

@@ -343,14 +343,42 @@ async function listAppointments(req, res) {
       where,
       skip,
       take: parseInt(limit),
-      include: { noShowRiskScore: true, attendanceRecord: true },
+      include: {
+        noShowRiskScore: true,
+        attendanceRecord: true,
+        patient: { select: { id: true, mrn: true, firstNameEncrypted: true, lastNameEncrypted: true } },
+      },
       orderBy: { scheduledAt: 'asc' },
     }),
     prisma.appointment.count({ where }),
   ]);
 
+  // Fetch doctor names in bulk
+  const doctorIds = [...new Set(appointments.map((a) => a.doctorUserId).filter(Boolean))];
+  let doctorMap = {};
+  if (doctorIds.length > 0) {
+    try {
+      const doctors = await prisma.$queryRaw`
+        SELECT id, full_name FROM auth.users WHERE id = ANY(${doctorIds}::text[])
+      `;
+      doctors.forEach((d) => { doctorMap[d.id] = d.full_name; });
+    } catch { /* ignore if table structure differs */ }
+  }
+
+  const enc = require('../utils/encryption');
+  const data = appointments.map((a) => ({
+    ...a,
+    patientName: a.patient ? (() => {
+      const fn = a.patient.firstNameEncrypted ? (() => { try { return enc.decrypt(a.patient.firstNameEncrypted); } catch { return ''; } })() : '';
+      const ln = a.patient.lastNameEncrypted ? (() => { try { return enc.decrypt(a.patient.lastNameEncrypted); } catch { return ''; } })() : '';
+      return `${fn} ${ln}`.trim() || `MRN: ${a.patient.mrn}`;
+    })() : null,
+    patientMrn: a.patient?.mrn,
+    doctorName: doctorMap[a.doctorUserId] || null,
+  }));
+
   return res.json({
-    data: appointments,
+    data,
     pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / parseInt(limit)) },
   });
 }

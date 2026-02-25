@@ -208,4 +208,60 @@ async function getAuditLogs(req, res) {
   });
 }
 
-module.exports = { createUser, listUsers, getUser, updateUser, unlockUser, getAuditLogs };
+/**
+ * DELETE /api/auth/users/:id - Soft-delete (deactivate) user
+ */
+async function deleteUser(req, res) {
+  const user = await prisma.user.findUnique({ where: { id: req.params.id } });
+  if (!user) throw new AppError('User not found.', 404, 'NOT_FOUND');
+  if (req.user.userId === req.params.id) throw new AppError('Cannot delete your own account.', 400, 'SELF_DELETE');
+
+  // Soft delete — deactivate rather than destroy
+  await prisma.user.update({
+    where: { id: req.params.id },
+    data: { isActive: false },
+  });
+
+  await prisma.auditLog.create({
+    data: {
+      userId: req.user.userId,
+      action: 'USER_DEACTIVATED',
+      resource: 'user',
+      resourceId: req.params.id,
+      ipAddress: req.ip,
+    },
+  });
+
+  logger.info('User deactivated', { by: req.user.userId, target: req.params.id });
+  return res.json({ message: 'User deactivated.' });
+}
+
+/**
+ * POST /api/auth/users/:id/reset-password - Admin resets a user's password
+ */
+async function resetPassword(req, res) {
+  const { newPassword } = req.body;
+  const user = await prisma.user.findUnique({ where: { id: req.params.id } });
+  if (!user) throw new AppError('User not found.', 404, 'NOT_FOUND');
+
+  const passwordHash = await bcrypt.hash(newPassword, 12);
+  await prisma.user.update({
+    where: { id: req.params.id },
+    data: { passwordHash, failedLoginCount: 0, isLocked: false, lockedUntil: null },
+  });
+
+  await prisma.auditLog.create({
+    data: {
+      userId: req.user.userId,
+      action: 'PASSWORD_RESET_BY_ADMIN',
+      resource: 'user',
+      resourceId: req.params.id,
+      ipAddress: req.ip,
+    },
+  });
+
+  logger.info('Password reset by admin', { by: req.user.userId, target: req.params.id });
+  return res.json({ message: 'Password reset successfully.' });
+}
+
+module.exports = { createUser, listUsers, getUser, updateUser, unlockUser, getAuditLogs, deleteUser, resetPassword };

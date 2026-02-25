@@ -167,9 +167,27 @@ export const usersAPI = {
   get: async (id) => { const r = await authClient.get(`/users/${id}`); return r.data; },
   create: async (data) => { const r = await authClient.post('/users', data); return r.data; },
   update: async (id, data) => { const r = await authClient.patch(`/users/${id}`, data); return r.data; },
+  delete: async (id) => { const r = await authClient.delete(`/users/${id}`); return r.data; },
   unlock: async (id) => { const r = await authClient.post(`/users/${id}/unlock`); return r.data; },
+  resetPassword: async (id, newPassword) => { const r = await authClient.post(`/users/${id}/reset-password`, { newPassword }); return r.data; },
   getAuditLogs: async (params) => { const r = await authClient.get('/users/audit-logs', { params }); return r.data; },
   listRoles: async () => { const r = await authClient.get('/roles'); return r.data; },
+};
+
+// ─── Roles & Permissions API ────────────────────────────────────────────────
+export const rolesAPI = {
+  // Roles
+  list: async () => { const r = await authClient.get('/roles'); return r.data; },
+  get: async (id) => { const r = await authClient.get(`/roles/${id}`); return r.data; },
+  create: async (data) => { const r = await authClient.post('/roles', data); return r.data; },
+  update: async (id, data) => { const r = await authClient.put(`/roles/${id}`, data); return r.data; },
+  delete: async (id) => { const r = await authClient.delete(`/roles/${id}`); return r.data; },
+  setPermissions: async (id, permissionIds) => { const r = await authClient.put(`/roles/${id}/permissions`, { permissionIds }); return r.data; },
+  // Permissions
+  listPermissions: async () => { const r = await authClient.get('/roles/permissions'); return r.data; },
+  createPermission: async (data) => { const r = await authClient.post('/roles/permissions', data); return r.data; },
+  updatePermission: async (id, data) => { const r = await authClient.put(`/roles/permissions/${id}`, data); return r.data; },
+  deletePermission: async (id) => { const r = await authClient.delete(`/roles/permissions/${id}`); return r.data; },
 };
 
 // ─── Doctors API ───────────────────────────────────────────────────────────

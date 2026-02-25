@@ -4,7 +4,7 @@ const express = require('express');
 const { body, param, query } = require('express-validator');
 const { validate } = require('../middleware/validate');
 const { authenticate, requireAdmin } = require('../middleware/auth.middleware');
-const { createUser, listUsers, getUser, updateUser, unlockUser, getAuditLogs } = require('../controllers/user.controller');
+const { createUser, listUsers, getUser, updateUser, unlockUser, getAuditLogs, deleteUser, resetPassword } = require('../controllers/user.controller');
 
 const router = express.Router();
 
@@ -36,5 +36,12 @@ router.patch('/:id', requireAdmin, [
 ], validate, updateUser);
 
 router.post('/:id/unlock', requireAdmin, [param('id').isUUID()], validate, unlockUser);
+
+router.delete('/:id', requireAdmin, [param('id').isUUID()], validate, deleteUser);
+
+router.post('/:id/reset-password', requireAdmin, [
+  param('id').isUUID(),
+  body('newPassword').isLength({ min: 8 }).withMessage('Password must be at least 8 characters'),
+], validate, resetPassword);
 
 module.exports = router;

@@ -36,7 +36,9 @@ const NOTIFICATION_QUEUE = 'hc:notifications:queue';
 const NOTIFICATION_PROCESSING = 'hc:notifications:processing';
 
 async function enqueueNotification(notification) {
+  console.log("Please", redisAvailable)
   if (!redisAvailable) {
+    console.log("NO")
     logger.warn('Redis unavailable - notification will not be queued (DB record still saved)');
     return false;
   }

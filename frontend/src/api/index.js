@@ -159,6 +159,8 @@ export const notificationsAPI = {
   getUnreadCount: async () => { const r = await notifClient.get('/unread-count'); return r.data; },
   markRead: async (id) => { const r = await notifClient.patch(`/${id}/read`); return r.data; },
   markAllRead: async () => { const r = await notifClient.post('/mark-all-read'); return r.data; },
+  sendFeedbackLink: async (data) => { const r = await notifClient.post('/send-feedback-link', data); return r.data; },
+  getChannelConfig: async () => { const r = await notifClient.get('/channels'); return r.data; },
 };
 
 // ─── Users API ─────────────────────────────────────────────────────────────

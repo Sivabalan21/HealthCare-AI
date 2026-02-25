@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { patientAPI, alertsAPI, clinicalAPI } from '../../api';
-import { ArrowLeft, AlertTriangle, Pill, Activity, FileText, Plus, Loader2, Edit2, Trash2, X, Shield, Save, Sparkles } from 'lucide-react';
+import { patientAPI, alertsAPI, clinicalAPI, notificationsAPI } from '../../api';
+import {
+  ArrowLeft, AlertTriangle, Pill, Activity, FileText, Plus, Loader2,
+  Edit2, Trash2, X, Shield, Save, Sparkles, MessageSquare, CheckCircle2,
+} from 'lucide-react';
 import { useForm } from 'react-hook-form';
 
-// ── Confirm Delete Button ────────────────────────────────────────────────────
+// ── Confirm Delete Button ─────────────────────────────────────────────────────
 function DeleteButton({ onDelete }) {
   const [confirm, setConfirm] = useState(false);
   if (confirm) return (
@@ -15,10 +18,15 @@ function DeleteButton({ onDelete }) {
       <button onClick={() => setConfirm(false)} className="text-gray-400 hover:underline">No</button>
     </div>
   );
-  return <button onClick={() => setConfirm(true)} className="text-gray-400 hover:text-danger-500 p-1 rounded hover:bg-danger-50 transition-colors"><Trash2 size={13} /></button>;
+  return (
+    <button onClick={() => setConfirm(true)}
+      className="text-gray-400 hover:text-danger-500 p-1 rounded hover:bg-danger-50 transition-colors">
+      <Trash2 size={13} />
+    </button>
+  );
 }
 
-// ── Patient Info Card (inline edit) ─────────────────────────────────────────
+// ── Patient Info Card (inline edit) ──────────────────────────────────────────
 function PatientInfoCard({ patient }) {
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
@@ -28,8 +36,9 @@ function PatientInfoCard({ patient }) {
       firstName: patient.firstName, lastName: patient.lastName,
       gender: patient.gender, bloodGroup: patient.bloodGroup || '',
       phone: patient.phone || '', email: patient.email || '', address: patient.address || '',
-    }
+    },
   });
+
   const mutation = useMutation({
     mutationFn: (data) => patientAPI.update(patient.id, data),
     onSuccess: () => { qc.invalidateQueries(['patient', patient.id]); setEditing(false); setErr(''); },
@@ -43,7 +52,10 @@ function PatientInfoCard({ patient }) {
         {!editing
           ? <button onClick={() => setEditing(true)} className="btn-secondary text-xs flex items-center gap-1"><Edit2 size={12} />Edit</button>
           : <div className="flex gap-2">
-              <button onClick={handleSubmit((d) => mutation.mutate(d))} disabled={mutation.isPending} className="btn-primary text-xs flex items-center gap-1"><Save size={12} />{mutation.isPending ? 'Saving...' : 'Save'}</button>
+              <button onClick={handleSubmit(d => mutation.mutate(d))} disabled={mutation.isPending}
+                className="btn-primary text-xs flex items-center gap-1">
+                <Save size={12} />{mutation.isPending ? 'Saving...' : 'Save'}
+              </button>
               <button onClick={() => { setEditing(false); reset(); setErr(''); }} className="btn-secondary text-xs"><X size={12} /></button>
             </div>
         }
@@ -71,10 +83,13 @@ function PatientInfoCard({ patient }) {
         </div>
       ) : (
         <dl className="space-y-2 text-sm">
-          {[['DOB', patient.dob ? new Date(patient.dob).toLocaleDateString() : '—'],
-            ['Gender', patient.gender], ['Blood Group', patient.bloodGroup || '—'],
-            ['Phone', patient.phone || '—'], ['Email', patient.email || '—'],
-            ['Address', patient.address || '—']
+          {[
+            ['DOB', patient.dob ? new Date(patient.dob).toLocaleDateString() : '—'],
+            ['Gender', patient.gender],
+            ['Blood Group', patient.bloodGroup || '—'],
+            ['Phone', patient.phone || '—'],
+            ['Email', patient.email || '—'],
+            ['Address', patient.address || '—'],
           ].map(([label, value]) => (
             <div key={label} className="flex gap-2">
               <dt className="text-gray-500 w-24 shrink-0">{label}:</dt>
@@ -87,7 +102,7 @@ function PatientInfoCard({ patient }) {
   );
 }
 
-// ── Allergies Section ────────────────────────────────────────────────────────
+// ── Allergies Section ─────────────────────────────────────────────────────────
 function AllergiesSection({ patient }) {
   const qc = useQueryClient();
   const [showForm, setShowForm] = useState(false);
@@ -97,10 +112,6 @@ function AllergiesSection({ patient }) {
   const addMutation = useMutation({
     mutationFn: (data) => patientAPI.addAllergy(patient.id, data),
     onSuccess: () => { qc.invalidateQueries(['patient', patient.id]); reset(); setShowForm(false); },
-  });
-  const updateMutation = useMutation({
-    mutationFn: ({ allergyId, data }) => patientAPI.update(patient.id, { allergyId, ...data }),
-    onSuccess: () => { qc.invalidateQueries(['patient', patient.id]); setEditingId(null); },
   });
   const deleteMutation = useMutation({
     mutationFn: (allergyId) => patientAPI.deleteAllergy(patient.id, allergyId),
@@ -122,11 +133,13 @@ function AllergiesSection({ patient }) {
       </div>
       {!patient.allergies?.length && !showForm && <p className="text-gray-400 text-sm">No known allergies</p>}
       <div className="space-y-2">
-        {patient.allergies?.map((a) => (
+        {patient.allergies?.map(a => (
           <div key={a.id} className="p-2 rounded-lg bg-gray-50 border border-gray-100">
             {editingId === a.id ? (
-              <form onSubmit={handleSubmit((d) => {
-                patientAPI.deleteAllergy(patient.id, a.id).then(() => patientAPI.addAllergy(patient.id, d)).then(() => { qc.invalidateQueries(['patient', patient.id]); setEditingId(null); });
+              <form onSubmit={handleSubmit(d => {
+                patientAPI.deleteAllergy(patient.id, a.id)
+                  .then(() => patientAPI.addAllergy(patient.id, d))
+                  .then(() => { qc.invalidateQueries(['patient', patient.id]); setEditingId(null); });
               })} className="space-y-2">
                 <div className="grid grid-cols-3 gap-2">
                   <input placeholder="Allergen *" className="form-input text-sm" {...register('allergen', { required: true })} />
@@ -149,7 +162,8 @@ function AllergiesSection({ patient }) {
                 </div>
                 <div className="flex items-center gap-2">
                   <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${severityColors[a.severity] || 'bg-gray-100 text-gray-600'}`}>{a.severity}</span>
-                  <button onClick={() => { setEditingId(a.id); setValue('allergen', a.allergen); setValue('reaction', a.reaction || ''); setValue('severity', a.severity); }} className="text-gray-400 hover:text-primary-600 p-1 rounded hover:bg-primary-50"><Edit2 size={13} /></button>
+                  <button onClick={() => { setEditingId(a.id); setValue('allergen', a.allergen); setValue('reaction', a.reaction || ''); setValue('severity', a.severity); }}
+                    className="text-gray-400 hover:text-primary-600 p-1 rounded hover:bg-primary-50"><Edit2 size={13} /></button>
                   <DeleteButton onDelete={() => deleteMutation.mutate(a.id)} />
                 </div>
               </div>
@@ -158,7 +172,7 @@ function AllergiesSection({ patient }) {
         ))}
       </div>
       {showForm && (
-        <form onSubmit={handleSubmit((d) => addMutation.mutate(d))} className="mt-3 p-3 bg-gray-50 rounded-lg border space-y-2">
+        <form onSubmit={handleSubmit(d => addMutation.mutate(d))} className="mt-3 p-3 bg-gray-50 rounded-lg border space-y-2">
           <div className="flex items-center justify-between"><p className="text-sm font-medium">Add Allergy</p><button type="button" onClick={() => setShowForm(false)}><X size={14} /></button></div>
           <div className="grid grid-cols-3 gap-2">
             <input placeholder="Allergen *" className="form-input text-sm" {...register('allergen', { required: true })} />
@@ -175,7 +189,7 @@ function AllergiesSection({ patient }) {
   );
 }
 
-// ── Chronic Conditions Section ───────────────────────────────────────────────
+// ── Chronic Conditions Section ────────────────────────────────────────────────
 function ConditionsSection({ patient }) {
   const qc = useQueryClient();
   const [showForm, setShowForm] = useState(false);
@@ -201,7 +215,11 @@ function ConditionsSection({ patient }) {
     setValue('name', c.name); setValue('icdCode', c.icdCode || ''); setValue('status', c.status);
   };
 
-  const statusColors = { ACTIVE: 'bg-warning-100 text-warning-700', MANAGED: 'bg-blue-100 text-blue-700', RESOLVED: 'bg-success-100 text-success-700' };
+  const statusColors = {
+    ACTIVE: 'bg-warning-100 text-warning-700',
+    MANAGED: 'bg-blue-100 text-blue-700',
+    RESOLVED: 'bg-success-100 text-success-700',
+  };
 
   return (
     <div className="card">
@@ -211,10 +229,10 @@ function ConditionsSection({ patient }) {
       </div>
       {!patient.chronicConditions?.length && !showForm && <p className="text-gray-400 text-sm">No chronic conditions recorded</p>}
       <div className="space-y-2">
-        {patient.chronicConditions?.map((c) => (
+        {patient.chronicConditions?.map(c => (
           <div key={c.id} className="p-2 rounded-lg bg-gray-50 border border-gray-100">
             {editingId === c.id ? (
-              <form onSubmit={hsEdit((d) => updateMutation.mutate({ conditionId: c.id, data: d }))} className="space-y-2">
+              <form onSubmit={hsEdit(d => updateMutation.mutate({ conditionId: c.id, data: d }))} className="space-y-2">
                 <div className="grid grid-cols-3 gap-2">
                   <input placeholder="Condition name *" className="form-input text-sm" {...regEdit('name', { required: true })} />
                   <input placeholder="ICD Code" className="form-input text-sm" {...regEdit('icdCode')} />
@@ -244,7 +262,7 @@ function ConditionsSection({ patient }) {
         ))}
       </div>
       {showForm && (
-        <form onSubmit={hsAdd((d) => addMutation.mutate(d))} className="mt-3 p-3 bg-gray-50 rounded-lg border space-y-2">
+        <form onSubmit={hsAdd(d => addMutation.mutate(d))} className="mt-3 p-3 bg-gray-50 rounded-lg border space-y-2">
           <div className="flex items-center justify-between"><p className="text-sm font-medium">Add Condition</p><button type="button" onClick={() => setShowForm(false)}><X size={14} /></button></div>
           <div className="grid grid-cols-2 gap-2">
             <input placeholder="Condition name *" className="form-input text-sm" {...regAdd('name', { required: true })} />
@@ -261,7 +279,7 @@ function ConditionsSection({ patient }) {
   );
 }
 
-// ── Insurance Section ────────────────────────────────────────────────────────
+// ── Insurance Section ─────────────────────────────────────────────────────────
 function InsuranceSection({ patient }) {
   const qc = useQueryClient();
   const [showForm, setShowForm] = useState(false);
@@ -297,10 +315,10 @@ function InsuranceSection({ patient }) {
       </div>
       {!patient.insuranceDetails?.length && !showForm && <p className="text-gray-400 text-sm">No insurance details</p>}
       <div className="space-y-2">
-        {patient.insuranceDetails?.map((ins) => (
+        {patient.insuranceDetails?.map(ins => (
           <div key={ins.id} className="p-3 rounded-lg bg-gray-50 border border-gray-100">
             {editingId === ins.id ? (
-              <form onSubmit={hsEdit((d) => updateMutation.mutate({ insuranceId: ins.id, data: d }))} className="space-y-2">
+              <form onSubmit={hsEdit(d => updateMutation.mutate({ insuranceId: ins.id, data: d }))} className="space-y-2">
                 <div className="grid grid-cols-2 gap-2">
                   <input placeholder="Provider *" className="form-input text-sm" {...regEdit('provider', { required: true })} />
                   <input placeholder="Policy Number *" className="form-input text-sm" {...regEdit('policyNumber', { required: true })} />
@@ -338,7 +356,7 @@ function InsuranceSection({ patient }) {
         ))}
       </div>
       {showForm && (
-        <form onSubmit={hsAdd((d) => addMutation.mutate(d))} className="mt-3 p-3 bg-gray-50 rounded-lg border space-y-2">
+        <form onSubmit={hsAdd(d => addMutation.mutate(d))} className="mt-3 p-3 bg-gray-50 rounded-lg border space-y-2">
           <div className="flex items-center justify-between"><p className="text-sm font-medium">Add Insurance</p><button type="button" onClick={() => setShowForm(false)}><X size={14} /></button></div>
           <div className="grid grid-cols-2 gap-2">
             <input placeholder="Provider *" className="form-input text-sm" {...regAdd('provider', { required: true })} />
@@ -357,17 +375,21 @@ function InsuranceSection({ patient }) {
   );
 }
 
-// ── Main Page ────────────────────────────────────────────────────────────────
+// ── Main Page ─────────────────────────────────────────────────────────────────
 export default function PatientDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [computingRisk, setComputingRisk] = useState(false);
-  const [riskResult, setRiskResult] = useState(null);
-  const [deleteConfirm, setDeleteConfirm] = useState(false);
+
+  const [computingRisk, setComputingRisk]   = useState(false);
+  const [riskResult, setRiskResult]         = useState(null);
+  const [feedbackSent, setFeedbackSent]     = useState(false);
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
+  const [feedbackError, setFeedbackError]   = useState('');
+  const [deleteConfirm, setDeleteConfirm]   = useState(false);
   const [summaryLoading, setSummaryLoading] = useState(false);
-  const [summaryResult, setSummaryResult] = useState(null);
-  const [showSummary, setShowSummary] = useState(false);
+  const [summaryResult, setSummaryResult]   = useState(null);
+  const [showSummary, setShowSummary]       = useState(false);
 
   const { data: patient, isLoading, error } = useQuery({
     queryKey: ['patient', id],
@@ -386,6 +408,24 @@ export default function PatientDetailPage() {
     setComputingRisk(false);
   };
 
+  const handleSendFeedbackLink = async () => {
+    const email = patient?.email || patient?.emailEncrypted;
+    if (!email) { setFeedbackError('No email address found for this patient.'); return; }
+    setFeedbackLoading(true); setFeedbackError(''); setFeedbackSent(false);
+    try {
+      await notificationsAPI.sendFeedbackLink({
+        patientId:   patient.id,
+        patientName: `${patient.firstName} ${patient.lastName}`,
+        patientEmail: email,
+        mrn: patient.mrn,
+      });
+      setFeedbackSent(true);
+      setTimeout(() => setFeedbackSent(false), 5000);
+    } catch (e) {
+      setFeedbackError(e.response?.data?.error || 'Failed to send feedback link.');
+    } finally { setFeedbackLoading(false); }
+  };
+
   const handleGetSummary = async () => {
     setSummaryLoading(true); setSummaryResult(null); setShowSummary(true);
     try { const result = await clinicalAPI.generateSummary(id); setSummaryResult(result); }
@@ -393,42 +433,85 @@ export default function PatientDetailPage() {
     setSummaryLoading(false);
   };
 
-  if (isLoading) return <div className="flex items-center justify-center h-64"><Loader2 className="animate-spin text-primary-600" size={32} /></div>;
-  if (error) return <div className="text-danger-500 p-4">Failed to load patient</div>;
+  if (isLoading) return (
+    <div className="flex items-center justify-center h-64">
+      <Loader2 className="animate-spin text-primary-600" size={32} />
+    </div>
+  );
+  if (error)   return <div className="text-danger-500 p-4">Failed to load patient</div>;
   if (!patient) return null;
 
-  const riskColor = riskResult?.riskScore?.category === 'HIGH' ? 'bg-danger-50 border-danger-300 text-danger-800' :
-    riskResult?.riskScore?.category === 'MODERATE' ? 'bg-warning-50 border-warning-300 text-warning-800' :
-    'bg-success-50 border-success-300 text-success-800';
+  const riskColor = riskResult?.riskScore?.category === 'HIGH'
+    ? 'bg-danger-50 border-danger-300 text-danger-800'
+    : riskResult?.riskScore?.category === 'MODERATE'
+    ? 'bg-warning-50 border-warning-300 text-warning-800'
+    : 'bg-success-50 border-success-300 text-success-800';
 
   return (
     <div className="max-w-4xl space-y-6">
-      {/* Header */}
+
+      {/* ── Header ── */}
       <div className="flex items-center gap-4 flex-wrap">
         <button onClick={() => navigate(-1)} className="btn-secondary p-2"><ArrowLeft size={16} /></button>
         <div>
           <h1 className="text-2xl font-bold text-gray-900">{patient.firstName} {patient.lastName}</h1>
-          <p className="text-gray-500 text-sm font-mono">MRN: {patient.mrn} · <span className={patient.isActive ? 'text-success-600' : 'text-danger-500'}>{patient.isActive ? 'Active' : 'Inactive'}</span></p>
+          <p className="text-gray-500 text-sm font-mono">
+            MRN: {patient.mrn} ·{' '}
+            <span className={patient.isActive ? 'text-success-600' : 'text-danger-500'}>
+              {patient.isActive ? 'Active' : 'Inactive'}
+            </span>
+          </p>
         </div>
+
+        {/* Action buttons */}
         <div className="ml-auto flex gap-2 flex-wrap">
+          {/* AI Summary */}
           <button onClick={handleGetSummary} disabled={summaryLoading}
             className="btn-secondary flex items-center gap-1 text-sm bg-purple-50 border-purple-200 text-purple-700 hover:bg-purple-100">
-            {summaryLoading ? <><Loader2 size={13} className="animate-spin" />Generating...</> : <><Sparkles size={13} />AI Summary</>}
+            {summaryLoading
+              ? <><Loader2 size={13} className="animate-spin" />Generating...</>
+              : <><Sparkles size={13} />AI Summary</>}
           </button>
+
+          {/* Discharge */}
           <button onClick={() => navigate('/discharge', { state: { patient } })}
             className="btn-secondary flex items-center gap-1 text-sm">
             <FileText size={13} /> Discharge Summary
           </button>
-          <button onClick={handleComputeRisk} disabled={computingRisk} className="btn-secondary flex items-center gap-1 text-sm">
-            {computingRisk ? <><Loader2 size={13} className="animate-spin" />Computing...</> : <><Activity size={13} />Compute Risk</>}
+
+          {/* Risk */}
+          <button onClick={handleComputeRisk} disabled={computingRisk}
+            className="btn-secondary flex items-center gap-1 text-sm">
+            {computingRisk
+              ? <><Loader2 size={13} className="animate-spin" />Computing...</>
+              : <><Activity size={13} />Compute Risk</>}
           </button>
-          <button onClick={() => navigate('/clinical', { state: { patientId: id, patientName: `${patient.firstName} ${patient.lastName}` } })} className="btn-primary text-sm">
+
+          {/* Send Feedback Link — violet branded */}
+          <button onClick={handleSendFeedbackLink} disabled={feedbackLoading}
+            className="btn-secondary flex items-center gap-1 text-sm bg-violet-50 border-violet-200 text-violet-700 hover:bg-violet-100">
+            {feedbackLoading
+              ? <><Loader2 size={13} className="animate-spin" />Sending...</>
+              : feedbackSent
+              ? <><CheckCircle2 size={13} className="text-green-600" />Email Sent!</>
+              : <><MessageSquare size={13} />Send Feedback Link</>}
+          </button>
+
+          {/* Consultation */}
+          <button
+            onClick={() => navigate('/clinical', { state: { patientId: id, patientName: `${patient.firstName} ${patient.lastName}` } })}
+            className="btn-primary text-sm">
             Start Consultation
           </button>
+
+          {/* Delete */}
           {!deleteConfirm
-            ? <button onClick={() => setDeleteConfirm(true)} className="p-2 rounded border border-danger-200 text-danger-500 hover:bg-danger-50"><Trash2 size={14} /></button>
+            ? <button onClick={() => setDeleteConfirm(true)}
+                className="p-2 rounded border border-danger-200 text-danger-500 hover:bg-danger-50">
+                <Trash2 size={14} />
+              </button>
             : <div className="flex items-center gap-1 border border-danger-300 rounded px-2 py-1 bg-danger-50">
-                <span className="text-xs text-danger-700">Delete?</span>
+                <span className="text-xs text-danger-700">Delete patient?</span>
                 <button onClick={() => deleteMutation.mutate()} className="text-xs text-danger-700 font-bold hover:underline">Yes</button>
                 <button onClick={() => setDeleteConfirm(false)} className="text-xs text-gray-500 hover:underline">No</button>
               </div>
@@ -436,14 +519,33 @@ export default function PatientDetailPage() {
         </div>
       </div>
 
-      {/* Risk Banner */}
+      {/* ── Feedback error banner ── */}
+      {feedbackError && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center gap-2">
+          <X size={14} className="flex-shrink-0" />
+          {feedbackError}
+          <button onClick={() => setFeedbackError('')} className="ml-auto text-red-400 hover:text-red-600"><X size={12} /></button>
+        </div>
+      )}
+
+      {/* ── Feedback success info ── */}
+      {feedbackSent && (
+        <div className="p-3 bg-violet-50 border border-violet-200 rounded-xl text-sm text-violet-700 flex items-center gap-2">
+          <CheckCircle2 size={14} className="flex-shrink-0 text-violet-600" />
+          Feedback link sent to <strong>{patient.firstName}</strong> — they can fill it in at their convenience. View responses in the <strong>Patient Feedback</strong> section.
+        </div>
+      )}
+
+      {/* ── Risk Banner ── */}
       {riskResult && (
         <div className={`p-4 rounded-lg border ${riskColor}`}>
           <div className="flex items-center gap-2 font-semibold text-sm">
             <Activity size={16} />
             AI Risk Score: {riskResult.riskScore?.score?.toFixed(1)} — {riskResult.riskScore?.category}
             <span className="text-xs font-normal opacity-60">({riskResult.riskScore?.model_used || 'ai'})</span>
-            {riskResult.isHighRisk && <span className="ml-2 bg-danger-600 text-white text-xs px-2 py-0.5 rounded-full">HIGH RISK — ALERT CREATED</span>}
+            {riskResult.isHighRisk && (
+              <span className="ml-2 bg-danger-600 text-white text-xs px-2 py-0.5 rounded-full">HIGH RISK — ALERT CREATED</span>
+            )}
           </div>
           {riskResult.riskScore?.factors && Object.keys(riskResult.riskScore.factors).length > 0 && (
             <div className="mt-2 space-y-0.5">
@@ -452,13 +554,13 @@ export default function PatientDetailPage() {
           )}
           {riskResult.dataSources && (
             <p className="text-xs mt-2 opacity-60">
-              Analyzed: {riskResult.dataSources.labCount} lab results · {riskResult.dataSources.imagingCount} imaging studies · {riskResult.dataSources.notesCount} notes · {riskResult.dataSources.missedFollowups} missed follow-ups
+              Analyzed: {riskResult.dataSources.labCount} lab results · {riskResult.dataSources.imagingCount} imaging · {riskResult.dataSources.notesCount} notes · {riskResult.dataSources.missedFollowups} missed follow-ups
             </p>
           )}
         </div>
       )}
 
-      {/* AI Patient Summary Panel */}
+      {/* ── AI Summary Panel ── */}
       {showSummary && (
         <div className="card border border-purple-200 bg-purple-50">
           <div className="flex items-center justify-between mb-3">
@@ -474,19 +576,19 @@ export default function PatientDetailPage() {
               <Loader2 size={16} className="animate-spin" /> Analyzing patient data...
             </div>
           )}
-          {summaryResult?.error && (
-            <p className="text-danger-600 text-sm">{summaryResult.error}</p>
-          )}
+          {summaryResult?.error && <p className="text-danger-600 text-sm">{summaryResult.error}</p>}
           {summaryResult?.summary && (
             <div className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">{summaryResult.summary}</div>
           )}
           {summaryResult && (
-            <p className="text-xs text-purple-400 mt-3">Generated at {new Date(summaryResult.generatedAt).toLocaleTimeString()} · {summaryResult.processing_ms}ms</p>
+            <p className="text-xs text-purple-400 mt-3">
+              Generated at {new Date(summaryResult.generatedAt).toLocaleTimeString()} · {summaryResult.processing_ms}ms
+            </p>
           )}
         </div>
       )}
 
-      {/* Cards Grid */}
+      {/* ── Cards Grid ── */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <PatientInfoCard patient={patient} />
         <AllergiesSection patient={patient} />

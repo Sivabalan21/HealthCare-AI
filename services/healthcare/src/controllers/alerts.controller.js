@@ -6,37 +6,85 @@ const { computePatientRisk } = require('../services/ai.service');
 const { requestApproval, getRoleIds } = require('../services/approvals.service');
 const logger = require('../utils/logger');
 
-const HIGH_RISK_THRESHOLD = parseFloat(process.env.HIGH_RISK_SCORE_THRESHOLD || '85');
+const HIGH_RISK_THRESHOLD = parseFloat(process.env.HIGH_RISK_SCORE_THRESHOLD || '75');
 
 /**
  * POST /api/alerts/compute-risk/:patientId
- * Computes AI-based risk score and triggers alerts/approvals
+ * Computes AI-based risk score from ALL patient data: labs, imaging, SOAP, follow-ups
  */
 async function computeRisk(req, res) {
   const { patientId } = req.params;
 
   const patient = await prisma.patient.findFirst({
     where: { id: patientId, isDeleted: false },
-    include: {
-      allergies: true,
-      chronicConditions: true,
-    },
+    include: { allergies: true, chronicConditions: true },
   });
-
   if (!patient) throw new AppError('Patient not found.', 404, 'NOT_FOUND');
 
-  // Get recent lab results for risk context
-  const recentLabs = await prisma.labResult.findMany({
+  // ── Lab Results (V2 items first, fallback to legacy) ──────────────────────
+  const labItems = await prisma.labResultItem.findMany({
+    where: { patientId },
+    orderBy: { createdAt: 'desc' },
+    take: 20,
+    select: { testName: true, valueText: true, unit: true, severity: true, abnormalFlag: true },
+  }).catch(() => []);
+
+  const legacyLabs = labItems.length === 0 ? await prisma.labResult.findMany({
     where: { patientId },
     orderBy: { collectedAt: 'desc' },
     take: 10,
-  });
+    select: { testName: true, resultValue: true, severity: true },
+  }).catch(() => []) : [];
+
+  const recentLabSeverities = labItems.length > 0
+    ? labItems.map((l) => ({ test: l.testName, severity: l.severity, flag: l.abnormalFlag }))
+    : legacyLabs.map((l) => ({ test: l.testName, severity: l.severity }));
+
+  // ── Imaging Risk Data ─────────────────────────────────────────────────────
+  const imagingExtractions = await prisma.radiologyExtraction.findMany({
+    where: { study: { patientId }, extractionStatus: 'DONE' },
+    orderBy: { createdAt: 'desc' },
+    take: 5,
+    select: { riskLevel: true, suspiciousProbability: true, criticalFindings: true, impression: true,
+              study: { select: { modality: true, bodyRegion: true } } },
+  }).catch(() => []);
+
+  const imagingRisks = imagingExtractions.map((e) => ({
+    modality: e.study?.modality,
+    bodyRegion: e.study?.bodyRegion,
+    riskLevel: e.riskLevel,
+    probability: e.suspiciousProbability,
+    criticalFindings: e.criticalFindings,
+  }));
+
+  // ── Recent SOAP / Assessment notes ───────────────────────────────────────
+  const recentNotes = await prisma.clinicalNote.findMany({
+    where: { consultation: { patientId } },
+    orderBy: { createdAt: 'desc' },
+    take: 5,
+    select: { assessment: true, plan: true, createdAt: true },
+  }).catch(() => []);
+
+  // ── Missed Follow-ups (completed consultations > 30 days with no follow-up) ──
+  const completedConsults = await prisma.consultation.findMany({
+    where: { patientId, status: 'COMPLETED' },
+    orderBy: { consultedAt: 'desc' },
+    take: 10,
+    select: { consultedAt: true },
+  }).catch(() => []);
+
+  const missedFollowups = completedConsults.filter((c) =>
+    c.consultedAt && (Date.now() - new Date(c.consultedAt)) > 30 * 24 * 3600 * 1000
+  ).length;
 
   const result = await computePatientRisk({
     patientId,
     chronicConditions: patient.chronicConditions.map((c) => c.name),
     allergies: patient.allergies.map((a) => a.allergen),
-    recentLabSeverities: recentLabs.map((l) => ({ test: l.testName, severity: l.severity })),
+    recentLabSeverities,
+    imagingRisks,
+    recentAssessments: recentNotes.map((n) => n.assessment).filter(Boolean),
+    missedFollowups,
   });
 
   if (!result.success) {
@@ -61,7 +109,6 @@ async function computeRisk(req, res) {
   let approvalResult = null;
 
   if (score >= HIGH_RISK_THRESHOLD) {
-    // Create alert
     alert = await prisma.alert.create({
       data: {
         patientId,
@@ -69,17 +116,15 @@ async function computeRisk(req, res) {
         alertType: 'HIGH_RISK_PATIENT_ALERT',
         severity: 'HIGH',
         title: `High Risk Patient Alert - Score: ${score.toFixed(1)}`,
-        description: `Patient risk score of ${score.toFixed(1)} exceeds threshold of ${HIGH_RISK_THRESHOLD}.`,
-        metadata: { factors, scoreBreakdown: result.data.scoreBreakdown },
+        description: `Patient risk score of ${score.toFixed(1)} exceeds threshold of ${HIGH_RISK_THRESHOLD}. ${imagingRisks.some((i) => ['HIGH','CRITICAL'].includes(i.riskLevel)) ? 'High-risk imaging findings detected.' : ''} ${recentLabSeverities.some((l) => l.severity === 'CRITICAL') ? 'Critical lab values present.' : ''}`.trim(),
+        metadata: { factors, scoreBreakdown: result.data.scoreBreakdown, imagingRisks, labSummary: recentLabSeverities.slice(0, 5), missedFollowups },
       },
     });
 
-    // Create initial status entry
     await prisma.alertStatus.create({
       data: { alertId: alert.id, status: 'OPEN', updatedByUser: req.user.userId },
     });
 
-    // Trigger approval
     const roleIds = await getRoleIds(['Senior Doctor', 'Doctor']);
     approvalResult = await requestApproval({
       entityType: 'HIGH_RISK_PATIENT_ALERT',
@@ -90,23 +135,11 @@ async function computeRisk(req, res) {
     });
 
     if (approvalResult.approvalId) {
-      await prisma.alert.update({
-        where: { id: alert.id },
-        data: { approvalId: approvalResult.approvalId, approvalStatus: approvalResult.status },
-      });
-
-      await prisma.riskScore.update({
-        where: { id: riskScore.id },
-        data: { approvalId: approvalResult.approvalId },
-      });
+      await prisma.alert.update({ where: { id: alert.id }, data: { approvalId: approvalResult.approvalId, approvalStatus: approvalResult.status } });
+      await prisma.riskScore.update({ where: { id: riskScore.id }, data: { approvalId: approvalResult.approvalId } });
     }
 
-    logger.warn('High-risk patient alert created', {
-      patientId,
-      score,
-      alertId: alert.id,
-      approvalStatus: approvalResult?.status,
-    });
+    logger.warn('High-risk patient alert created', { patientId, score, alertId: alert.id });
   }
 
   return res.json({
@@ -114,6 +147,12 @@ async function computeRisk(req, res) {
     alert,
     approvalStatus: approvalResult?.status,
     isHighRisk: score >= HIGH_RISK_THRESHOLD,
+    dataSources: {
+      labCount: recentLabSeverities.length,
+      imagingCount: imagingRisks.length,
+      notesCount: recentNotes.length,
+      missedFollowups,
+    },
   });
 }
 

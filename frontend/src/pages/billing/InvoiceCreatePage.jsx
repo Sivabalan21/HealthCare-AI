@@ -1,35 +1,39 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { useForm, useFieldArray } from 'react-hook-form';
-import { billingAPI } from '../../api';
-import { ArrowLeft, Plus, Trash2, AlertCircle, CheckCircle2, Loader2, AlertTriangle } from 'lucide-react';
+import { billingAPI, patientAPI } from '../../api';
+import { ArrowLeft, Plus, Trash2, AlertCircle, CheckCircle2, Loader2, AlertTriangle, Search, User, X } from 'lucide-react';
 
 export default function InvoiceCreatePage() {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
+  const [selectedPatient, setSelectedPatient] = useState(null);
+  const [patientSearch, setPatientSearch] = useState('');
+
+  const { data: searchResults } = useQuery({
+    queryKey: ['patient-search-billing', patientSearch],
+    queryFn: () => patientAPI.list({ search: patientSearch, limit: 8 }),
+    enabled: patientSearch.length > 1 && !selectedPatient,
+  });
 
   const { register, handleSubmit, control, watch, formState: { errors } } = useForm({
     defaultValues: { lineItems: [{ description: '', unitPrice: '', quantity: 1 }] }
   });
-
   const { fields, append, remove } = useFieldArray({ control, name: 'lineItems' });
   const lineItems = watch('lineItems');
-
-  const subtotal = lineItems.reduce((sum, item) => {
-    const price = parseFloat(item.unitPrice) || 0;
-    const qty = parseInt(item.quantity) || 0;
-    return sum + (price * qty);
-  }, 0);
-
   const APPROVAL_THRESHOLD = 10000;
+  const subtotal = lineItems.reduce((sum, item) => sum + ((parseFloat(item.unitPrice) || 0) * (parseInt(item.quantity) || 0)), 0);
+  const total = subtotal + (parseFloat(watch('taxAmount')) || 0);
 
   const onSubmit = async (data) => {
+    if (!selectedPatient) { setError('Please select a patient.'); return; }
     setLoading(true); setError(''); setResult(null);
     try {
       const payload = {
-        patientId: data.patientId,
+        patientId: selectedPatient.id,
         lineItems: data.lineItems.map((item) => ({
           description: item.description,
           unitPrice: parseFloat(item.unitPrice),
@@ -44,9 +48,7 @@ export default function InvoiceCreatePage() {
       setResult(res);
     } catch (err) {
       setError(err.response?.data?.error || err.response?.data?.errors?.[0]?.message || 'Failed to create invoice.');
-    } finally {
-      setLoading(false);
-    }
+    } finally { setLoading(false); }
   };
 
   return (
@@ -72,14 +74,57 @@ export default function InvoiceCreatePage() {
 
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
         <div className="card space-y-4">
+
+          {/* Patient typeahead */}
           <div>
-            <label className="form-label">Patient ID *</label>
-            <input className={`form-input ${errors.patientId ? 'border-danger-500' : ''}`}
-              placeholder="Patient UUID"
-              {...register('patientId', { required: 'Patient ID required' })} />
-            {errors.patientId && <p className="form-error">{errors.patientId.message}</p>}
+            <label className="form-label">Patient *</label>
+            {selectedPatient ? (
+              <div className="flex items-center justify-between p-3 bg-primary-50 rounded-xl border border-primary-200">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 bg-primary-100 rounded-full flex items-center justify-center">
+                    <User size={16} className="text-primary-600" />
+                  </div>
+                  <div>
+                    <p className="font-semibold text-sm text-gray-900">{selectedPatient.firstName} {selectedPatient.lastName}</p>
+                    <p className="text-xs text-gray-500 font-mono">MRN: {selectedPatient.mrn}</p>
+                  </div>
+                </div>
+                <button type="button" onClick={() => { setSelectedPatient(null); setPatientSearch(''); }}
+                  className="text-gray-400 hover:text-gray-600"><X size={16} /></button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input type="text" placeholder="Search patient by name or MRN..."
+                    className="form-input pl-9" value={patientSearch}
+                    onChange={(e) => setPatientSearch(e.target.value)} />
+                </div>
+                {searchResults?.data?.length > 0 && (
+                  <div className="border border-gray-200 rounded-xl divide-y shadow-sm overflow-hidden">
+                    {searchResults.data.map((p) => (
+                      <button key={p.id} type="button"
+                        onClick={() => { setSelectedPatient(p); setPatientSearch(''); }}
+                        className="w-full text-left px-4 py-3 hover:bg-primary-50 transition-colors flex items-center gap-3">
+                        <div className="w-8 h-8 bg-gray-100 rounded-full flex items-center justify-center flex-shrink-0">
+                          <User size={14} className="text-gray-500" />
+                        </div>
+                        <div>
+                          <p className="font-medium text-sm">{p.firstName} {p.lastName}</p>
+                          <p className="text-xs text-gray-400 font-mono">MRN: {p.mrn}</p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {patientSearch.length > 1 && !searchResults?.data?.length && (
+                  <p className="text-sm text-gray-400 px-2">No patients found</p>
+                )}
+              </div>
+            )}
           </div>
 
+          {/* Line items */}
           <div>
             <div className="flex items-center justify-between mb-3">
               <label className="form-label mb-0">Line Items *</label>
@@ -124,17 +169,14 @@ export default function InvoiceCreatePage() {
             </div>
           </div>
 
-          {/* Subtotal preview */}
           <div className="bg-gray-50 rounded-lg p-4 space-y-2 text-sm">
             <div className="flex justify-between"><span className="text-gray-600">Subtotal:</span><span className="font-mono">${subtotal.toFixed(2)}</span></div>
             <div className="flex justify-between"><span className="text-gray-600">Tax:</span><span className="font-mono">${(parseFloat(watch('taxAmount')) || 0).toFixed(2)}</span></div>
             <div className="flex justify-between font-semibold text-base border-t pt-2">
               <span>Total:</span>
-              <span className={`font-mono ${subtotal > APPROVAL_THRESHOLD ? 'text-warning-600' : ''}`}>
-                ${(subtotal + (parseFloat(watch('taxAmount')) || 0)).toFixed(2)}
-              </span>
+              <span className={`font-mono ${total > APPROVAL_THRESHOLD ? 'text-warning-600' : ''}`}>${total.toFixed(2)}</span>
             </div>
-            {subtotal > APPROVAL_THRESHOLD && (
+            {total > APPROVAL_THRESHOLD && (
               <p className="text-warning-600 text-xs flex items-center gap-1"><AlertTriangle size={12} />Total exceeds ${APPROVAL_THRESHOLD.toLocaleString()} — approval required</p>
             )}
           </div>
@@ -145,7 +187,6 @@ export default function InvoiceCreatePage() {
               <span className="form-label mb-0">Manual Override (requires approval)</span>
             </label>
           </div>
-
           {watch('isManualOverride') && (
             <div>
               <label className="form-label">Override Reason *</label>
@@ -156,7 +197,7 @@ export default function InvoiceCreatePage() {
         </div>
 
         <div className="flex gap-3">
-          <button type="submit" disabled={loading} className="btn-primary flex items-center gap-2">
+          <button type="submit" disabled={loading || !selectedPatient} className="btn-primary flex items-center gap-2 disabled:opacity-50">
             {loading ? <><Loader2 size={16} className="animate-spin" />Creating...</> : 'Create Invoice'}
           </button>
           <button type="button" onClick={() => navigate(-1)} className="btn-secondary">Cancel</button>

@@ -22,6 +22,7 @@ const imagingRoutes = require('./routes/imaging.routes');
 const billingRoutes = require('./routes/billing.routes');
 const alertsRoutes = require('./routes/alerts.routes');
 const ragRoutes = require('./routes/rag.routes');
+const dischargeRoutes = require('./routes/discharge.routes');
 
 const { prisma } = require('./utils/prisma');
 
@@ -79,6 +80,7 @@ app.use('/api/imaging', imagingRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/alerts', alertsRoutes);
 app.use('/api/rag', ragRoutes);
+app.use('/api/discharge', dischargeRoutes);
 
 // ─── 404 ──────────────────────────────────────────────────────
 app.use((req, res) => res.status(404).json({ error: 'Route not found' }));

@@ -89,14 +89,29 @@ async function listInvoices(req, res) {
       where,
       skip,
       take: parseInt(limit),
-      include: { payments: true, claims: { select: { id: true, status: true } } },
+      include: {
+        payments: true,
+        claims: { select: { id: true, status: true } },
+        patient: { select: { id: true, mrn: true, firstNameEncrypted: true, lastNameEncrypted: true } },
+      },
       orderBy: { createdAt: 'desc' },
     }),
     prisma.invoice.count({ where }),
   ]);
 
+  const enc = require('../utils/encryption');
+  const data = invoices.map((inv) => ({
+    ...inv,
+    patientName: inv.patient ? (() => {
+      const fn = inv.patient.firstNameEncrypted ? (() => { try { return enc.decrypt(inv.patient.firstNameEncrypted); } catch { return ''; } })() : '';
+      const ln = inv.patient.lastNameEncrypted ? (() => { try { return enc.decrypt(inv.patient.lastNameEncrypted); } catch { return ''; } })() : '';
+      return `${fn} ${ln}`.trim() || `MRN: ${inv.patient.mrn}`;
+    })() : null,
+    patientMrn: inv.patient?.mrn,
+  }));
+
   return res.json({
-    data: invoices,
+    data,
     pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / parseInt(limit)) },
   });
 }
@@ -107,10 +122,20 @@ async function listInvoices(req, res) {
 async function getInvoice(req, res) {
   const invoice = await prisma.invoice.findUnique({
     where: { id: req.params.id },
-    include: { payments: true, claims: { include: { denialLogs: true } } },
+    include: {
+      payments: true,
+      claims: { include: { denialLogs: true } },
+      patient: { select: { id: true, mrn: true, firstNameEncrypted: true, lastNameEncrypted: true } },
+    },
   });
   if (!invoice) throw new AppError('Invoice not found.', 404, 'NOT_FOUND');
-  return res.json(invoice);
+  const enc = require('../utils/encryption');
+  const patientName = invoice.patient ? (() => {
+    const fn = invoice.patient.firstNameEncrypted ? (() => { try { return enc.decrypt(invoice.patient.firstNameEncrypted); } catch { return ''; } })() : '';
+    const ln = invoice.patient.lastNameEncrypted ? (() => { try { return enc.decrypt(invoice.patient.lastNameEncrypted); } catch { return ''; } })() : '';
+    return `${fn} ${ln}`.trim() || `MRN: ${invoice.patient.mrn}`;
+  })() : null;
+  return res.json({ ...invoice, patientName, patientMrn: invoice.patient?.mrn });
 }
 
 /**

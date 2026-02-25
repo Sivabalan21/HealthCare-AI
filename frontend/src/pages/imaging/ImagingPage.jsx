@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { imagingAPI } from '../../api';
+import { imagingAPI, patientAPI } from '../../api';
 import {
   Plus, ChevronLeft, ChevronRight, Loader2, Activity,
   RefreshCw, FileText, Image, AlertTriangle, CheckCircle2,
-  ChevronDown, ChevronUp, Scan, Clock, AlertCircle
+  ChevronDown, ChevronUp, Scan, Clock, AlertCircle, User, Search, X
 } from 'lucide-react';
 
 const MODALITY_COLORS = {
@@ -89,6 +89,12 @@ function StudyCard({ study }) {
             )}
           </div>
           <div className="flex items-center gap-3 text-xs text-gray-400">
+            {study.patientName && (
+              <span className="flex items-center gap-1 text-primary-600 font-medium">
+                <User size={11} /> {study.patientName}
+                {study.patientMrn && <span className="text-gray-400 font-normal">· MRN: {study.patientMrn}</span>}
+              </span>
+            )}
             <span>{study.studyDate ? new Date(study.studyDate).toLocaleDateString('en-GB') : new Date(study.createdAt).toLocaleDateString('en-GB')}</span>
             <span>{imageFiles.length} image{imageFiles.length !== 1 ? 's' : ''}{hasReport ? ' + report' : ''}</span>
             {extraction?.confidenceScore && <span>{(extraction.confidenceScore * 100).toFixed(0)}% AI confidence</span>}
@@ -318,13 +324,27 @@ function AttachReportForm({ studyId }) {
 export default function ImagingPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [page, setPage] = useState(1);
-  const [filterModality, setFilterModality] = useState('');
-  const [filterStatus, setFilterStatus]     = useState('');
+  const [page, setPage]                       = useState(1);
+  const [filterModality, setFilterModality]   = useState('');
+  const [filterStatus, setFilterStatus]       = useState('');
+  const [patientSearch, setPatientSearch]     = useState('');
+  const [selectedPatient, setSelectedPatient] = useState(null);
+
+  // Patient typeahead
+  const { data: patientResults } = useQuery({
+    queryKey: ['imaging-patient-search', patientSearch],
+    queryFn: () => patientAPI.list({ search: patientSearch, limit: 6 }),
+    enabled: patientSearch.length > 1 && !selectedPatient,
+  });
 
   const { data, isLoading, refetch } = useQuery({
-    queryKey: ['imaging-studies', page, filterModality, filterStatus],
-    queryFn: () => imagingAPI.listStudies({ page, limit: 10, modality: filterModality || undefined, status: filterStatus || undefined }),
+    queryKey: ['imaging-studies', page, filterModality, filterStatus, selectedPatient?.id],
+    queryFn: () => imagingAPI.listStudies({
+      page, limit: 10,
+      modality:  filterModality || undefined,
+      status:    filterStatus   || undefined,
+      patientId: selectedPatient?.id || undefined,
+    }),
     refetchInterval: 8000,
   });
 
@@ -337,7 +357,9 @@ export default function ImagingPage() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Medical Imaging</h1>
-          <p className="text-sm text-gray-500 mt-0.5">Upload studies — AI extracts from radiology reports</p>
+          <p className="text-sm text-gray-500 mt-0.5">
+            {selectedPatient ? `Showing studies for ${selectedPatient.firstName} ${selectedPatient.lastName}` : 'All patients — filter by patient below'}
+          </p>
         </div>
         <button onClick={() => navigate('/imaging/upload')} className="btn-primary flex items-center gap-2">
           <Plus size={15} /> New Study
@@ -350,6 +372,44 @@ export default function ImagingPage() {
           <span className="font-semibold">{highRisk.length} high-risk finding{highRisk.length > 1 ? 's' : ''} awaiting radiologist confirmation.</span>
         </div>
       )}
+
+      {/* ── Patient filter ── */}
+      <div className="card py-3 px-4">
+        <p className="text-xs font-semibold text-gray-500 mb-2 flex items-center gap-1"><User size={12} /> Filter by Patient</p>
+        {selectedPatient ? (
+          <div className="flex items-center justify-between bg-primary-50 border border-primary-200 rounded-xl px-3 py-2">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 bg-primary-100 rounded-full flex items-center justify-center"><User size={13} className="text-primary-600" /></div>
+              <div>
+                <p className="text-sm font-semibold text-gray-900">{selectedPatient.firstName} {selectedPatient.lastName}</p>
+                <p className="text-xs text-gray-400 font-mono">MRN: {selectedPatient.mrn}</p>
+              </div>
+            </div>
+            <button onClick={() => { setSelectedPatient(null); setPatientSearch(''); setPage(1); }}
+              className="text-gray-400 hover:text-gray-600"><X size={15} /></button>
+          </div>
+        ) : (
+          <div className="relative">
+            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <input type="text" placeholder="Search patient by name or MRN…"
+              className="form-input pl-8 text-sm py-1.5" value={patientSearch}
+              onChange={(e) => setPatientSearch(e.target.value)} />
+            {patientResults?.data?.length > 0 && (
+              <div className="absolute z-10 top-full mt-1 w-full border border-gray-200 bg-white rounded-xl shadow-lg divide-y overflow-hidden">
+                {patientResults.data.map((p) => (
+                  <button key={p.id} type="button"
+                    onClick={() => { setSelectedPatient(p); setPatientSearch(''); setPage(1); }}
+                    className="w-full text-left px-3 py-2 hover:bg-primary-50 flex items-center gap-2 text-sm">
+                    <User size={13} className="text-gray-400" />
+                    <span className="font-medium">{p.firstName} {p.lastName}</span>
+                    <span className="text-xs text-gray-400 font-mono ml-auto">MRN: {p.mrn}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="flex flex-wrap gap-2">
         <select value={filterModality} onChange={(e) => { setFilterModality(e.target.value); setPage(1); }}

@@ -222,9 +222,10 @@ export default function AppointmentsPage() {
                       {/* Patient */}
                       <td>
                         <Link to={`/patients/${appt.patientId}`}
-                          className="text-primary-600 hover:underline font-mono text-xs font-medium">
-                          {appt.patientId.slice(0, 8)}…
+                          className="text-primary-600 hover:underline text-sm font-medium">
+                          {appt.patientName || appt.patientId.slice(0, 8) + '…'}
                         </Link>
+                        {appt.patientMrn && <p className="text-xs text-gray-400 font-mono">MRN: {appt.patientMrn}</p>}
                         {appt.reason && (
                           <p className="text-xs text-gray-400 mt-0.5 truncate max-w-[9rem]">{appt.reason}</p>
                         )}
@@ -240,9 +241,9 @@ export default function AppointmentsPage() {
                         </p>
                       </td>
 
-                      {/* Doctor — show short ID */}
-                      <td className="text-xs text-gray-500 font-mono">
-                        {appt.doctorUserId?.slice(0, 8)}…
+                      {/* Doctor */}
+                      <td className="text-sm text-gray-600">
+                        {appt.doctorName || (appt.doctorUserId?.slice(0, 8) + '…')}
                       </td>
 
                       {/* Type */}

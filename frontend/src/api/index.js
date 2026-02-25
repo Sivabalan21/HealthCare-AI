@@ -180,3 +180,9 @@ export const doctorsAPI = {
   getAvailability: async (userId) => { const r = await authClient.get(`/doctors/${userId}/availability`); return r.data; },
   setAvailability: async (userId, data) => { const r = await authClient.put(`/doctors/${userId}/availability`, data); return r.data; },
 };
+
+// ─── Discharge API ─────────────────────────────────────────────────────────
+export const dischargeAPI = {
+  getSummary: async (patientId, params) => { const r = await hcClient.get(`/discharge/summary/${patientId}`, { params }); return r.data; },
+  createFollowUp: async (data) => { const r = await hcClient.post('/discharge/follow-up', data); return r.data; },
+};

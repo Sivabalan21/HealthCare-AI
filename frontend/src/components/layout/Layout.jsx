@@ -4,7 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { notificationsAPI } from '../../api';
 import {
   LayoutDashboard, Users, Calendar, FileText, TestTube, Image,
-  DollarSign, AlertTriangle, BookOpen, Settings, LogOut, Bell, Menu, X, ChevronRight,
+  DollarSign, AlertTriangle, BookOpen, Settings, LogOut, Bell, Menu, X, ChevronRight, FileDown,
 } from 'lucide-react';
 
 const NAV_ITEMS = [
@@ -15,6 +15,7 @@ const NAV_ITEMS = [
   { path: '/lab', label: 'Lab Results', icon: TestTube, roles: ['Admin', 'Doctor', 'Senior Doctor', 'Nurse', 'Radiologist'] },
   { path: '/imaging', label: 'Medical Imaging', icon: Image, roles: ['Admin', 'Doctor', 'Senior Doctor', 'Nurse', 'Radiologist'] },
   { path: '/billing', label: 'Billing', icon: DollarSign, roles: ['Admin', 'Billing', 'Doctor', 'Senior Doctor'] },
+  { path: '/discharge', label: 'Discharge', icon: FileDown, roles: ['Admin', 'Doctor', 'Senior Doctor', 'Nurse'] },
   { path: '/alerts', label: 'Risk Alerts', icon: AlertTriangle, roles: ['Admin', 'Doctor', 'Senior Doctor', 'Nurse'] },
   { path: '/rag', label: 'Knowledge Base', icon: BookOpen, roles: ['Admin', 'Doctor', 'Senior Doctor'] },
   { path: '/admin', label: 'Administration', icon: Settings, roles: ['Admin'] },

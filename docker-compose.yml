@@ -13,13 +13,24 @@ volumes:
   ollama_data:
   uploads_data:
 
+secrets:
+  jwt_secret:
+    file: ./secrets/jwt_secret
+  jwt_refresh_secret:
+    file: ./secrets/jwt_refresh_secret
+  phi_encryption_key:
+    file: ./secrets/phi_encryption_key
+
+# Common env for all services
 x-common-env: &common-env
   NODE_ENV: ${NODE_ENV:-production}
   LOG_LEVEL: ${LOG_LEVEL:-info}
 
+# Database env for services
 x-db-env: &db-env
   DATABASE_URL: postgresql://${DB_USER:-hcadmin}:${DB_PASSWORD:-hcpassword}@postgres:5432/${DB_NAME:-healthcare}
 
+# Redis env for services
 x-redis-env: &redis-env
   REDIS_URL: redis://:${REDIS_PASSWORD:-redispassword}@redis:6379
 
@@ -36,8 +47,6 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/scripts/init-db.sql:/docker-entrypoint-initdb.d/01-init.sql
-    ports:
-      - "5432:5432"
     networks:
       - healthcare_net
     healthcheck:
@@ -60,8 +69,6 @@ services:
       --maxmemory-policy allkeys-lru
     volumes:
       - redis_data:/data
-    ports:
-      - "6379:6379"
     networks:
       - healthcare_net
     healthcheck:
@@ -76,18 +83,17 @@ services:
     restart: unless-stopped
     volumes:
       - ollama_data:/root/.ollama
-    ports:
-      - "11434:11434"
     networks:
       - healthcare_net
     environment:
       OLLAMA_HOST: "0.0.0.0"
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:11434/api/tags || exit 1"]
+      # curl is not available in the Ollama image; use bash's /dev/tcp to perform a basic HTTP request
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/11434 && printf \"GET /api/tags HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n\" >&3 && head -n 1 <&3 | grep -q HTTP/1.[01]\\ 2 || exit 1'" ]
       interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 60s
+      timeout: 20s
+      retries: 8
+      start_period: 120s
 
   nginx:
     image: nginx:alpine
@@ -107,13 +113,15 @@ services:
       - notifications-service
       - ai-service
 
-  # ─── Microservice 1: Auth + RBAC ────────────────────────────────────────
+  # ─── Auth Service ─────────────────────────────────────────────────────
   auth-service:
     build:
       context: ./services/auth
       dockerfile: Dockerfile
     container_name: hc_auth
     restart: unless-stopped
+    env_file:
+      - .env
     environment:
       <<: [*common-env, *db-env, *redis-env]
       PORT: 3001
@@ -136,19 +144,24 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    secrets:
+      - jwt_secret
+      - jwt_refresh_secret
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:3001/health || exit 1"]
+      test: ["CMD", "node", "-e", "const http=require('http');const req=http.get({host:'127.0.0.1',port:3001,path:'/health',timeout:5000},res=>{process.exit(res.statusCode===200?0:1)});req.on('error',()=>process.exit(1));req.setTimeout(5000,()=>{req.abort();process.exit(1)})"]
       interval: 30s
-      timeout: 10s
-      retries: 3
+      timeout: 20s
+      retries: 5
 
-  # ─── Microservice 2: AI Service (Python) ────────────────────────────────
+  # ─── AI Service ────────────────────────────────────────────────────────
   ai-service:
     build:
       context: ./services/ai
       dockerfile: Dockerfile
     container_name: hc_ai
     restart: unless-stopped
+    env_file:
+      - .env
     environment:
       PORT: 8000
       OLLAMA_BASE_URL: http://ollama:11434
@@ -156,7 +169,7 @@ services:
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
       ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-21m00Tcm4TlvDq8ikWAM}
       OFFLINE_MODE: ${OFFLINE_MODE:-false}
-      DATABASE_URL: postgresql://${DB_USER:-hcadmin}:${DB_PASSWORD:-hcpassword}@postgres:5432/${DB_NAME:-healthcare}
+      <<: [*db-env]
       PHI_ENCRYPTION_KEY: ${PHI_ENCRYPTION_KEY}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
@@ -174,13 +187,15 @@ services:
       timeout: 10s
       retries: 3
 
-  # ─── Microservice 3: Approvals (VibeFlow Mirror) ─────────────────────────
+  # ─── Approvals Service ────────────────────────────────────────────────
   approvals-service:
     build:
       context: ./services/approvals
       dockerfile: Dockerfile
     container_name: hc_approvals
     restart: unless-stopped
+    env_file:
+      - .env
     environment:
       <<: [*common-env, *db-env, *redis-env]
       PORT: 3003
@@ -205,18 +220,24 @@ services:
       auth-service:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:3003/health || exit 1"]
+      test: ["CMD", "node", "-e", "const http=require('http');const req=http.get({host:'127.0.0.1',port:3003,path:'/health',timeout:5000},res=>{process.exit(res.statusCode===200?0:1)});req.on('error',()=>process.exit(1));req.setTimeout(5000,()=>{req.abort();process.exit(1)})"]
       interval: 30s
-      timeout: 10s
-      retries: 3
+      timeout: 20s
+      retries: 5
+    secrets:
+      - jwt_secret
+      - jwt_refresh_secret
+      - phi_encryption_key
 
-  # ─── Microservice 4: Notifications ──────────────────────────────────────
+  # ─── Notifications Service ────────────────────────────────────────────
   notifications-service:
     build:
       context: ./services/notifications
       dockerfile: Dockerfile
     container_name: hc_notifications
     restart: unless-stopped
+    env_file:
+      - .env
     environment:
       <<: [*common-env, *db-env, *redis-env]
       PORT: 3004
@@ -237,18 +258,24 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:3004/health || exit 1"]
+      test: ["CMD", "node", "-e", "const http=require('http');const req=http.get({host:'127.0.0.1',port:3004,path:'/health',timeout:5000},res=>{process.exit(res.statusCode===200?0:1)});req.on('error',()=>process.exit(1));req.setTimeout(5000,()=>{req.abort();process.exit(1)})"]
       interval: 30s
-      timeout: 10s
-      retries: 3
+      timeout: 20s
+      retries: 5
+    secrets:
+      - jwt_secret
+      - jwt_refresh_secret
+      - phi_encryption_key
 
-  # ─── Healthcare Monolith (All 10 modules) ────────────────────────────────
+  # ─── Healthcare Monolith ─────────────────────────────────────────────
   healthcare-service:
     build:
       context: ./services/healthcare
       dockerfile: Dockerfile
     container_name: hc_healthcare
     restart: unless-stopped
+    env_file:
+      - .env
     environment:
       <<: [*common-env, *db-env, *redis-env]
       PORT: 3002
@@ -280,12 +307,16 @@ services:
       auth-service:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:3002/health || exit 1"]
+      test: ["CMD", "node", "-e", "const http=require('http');const req=http.get({host:'127.0.0.1',port:3002,path:'/health',timeout:5000},res=>{process.exit(res.statusCode===200?0:1)});req.on('error',()=>process.exit(1));req.setTimeout(5000,()=>{req.abort();process.exit(1)})"]
       interval: 30s
-      timeout: 10s
-      retries: 3
+      timeout: 20s
+      retries: 5
+    secrets:
+      - jwt_secret
+      - jwt_refresh_secret
+      - phi_encryption_key
 
-  # ─── Frontend (React) ────────────────────────────────────────────────────
+  # ─── Frontend ────────────────────────────────────────────────────────
   frontend:
     build:
       context: ./frontend
@@ -298,7 +329,7 @@ services:
       VITE_APPROVALS_API_URL: http://localhost/api/approvals
       VITE_NOTIFICATIONS_API_URL: http://localhost/api/notifications
     ports:
-      - "5173:5173"
+      - "5173:80"
     networks:
       - healthcare_net
     depends_on:

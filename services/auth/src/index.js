@@ -14,7 +14,7 @@ const authRoutes = require('./routes/auth.routes');
 const userRoutes = require('./routes/user.routes');
 const roleRoutes = require('./routes/role.routes');
 const doctorRoutes = require('./routes/doctor.routes');
-const { prisma } = require('./utils/prisma');
+const { prisma, checkDatabaseConnection } = require('./utils/prisma');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -100,8 +100,19 @@ process.on('unhandledRejection', (reason) => {
 });
 
 // ─── Start Server ─────────────────────────────────────────────────────────────
-app.listen(PORT, '0.0.0.0', () => {
-  logger.info(`Auth service running on port ${PORT}`, { service: 'auth-service', port: PORT });
-});
+async function startServer() {
+  const isDbConnected = await checkDatabaseConnection();
+
+  if (!isDbConnected) {
+    console.error('Server not started due to DB failure');
+    console.log(isDbConnected)
+    process.exit(1);
+  }
+  app.listen(PORT, '0.0.0.0', () => {
+    logger.info(`Auth service running on port ${PORT}`, { service: 'auth-service', port: PORT });
+  });
+}
+
+startServer();
 
 module.exports = app;

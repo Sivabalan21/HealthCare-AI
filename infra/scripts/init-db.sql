@@ -22,6 +22,16 @@ CREATE SCHEMA IF NOT EXISTS notifications;
 CREATE SCHEMA IF NOT EXISTS approvals;
 
 -- Grant all privileges on schemas to the app user
+-- Ensure the application role exists, create with a default password if missing
+DO
+$$
+BEGIN
+	IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hcadmin') THEN
+		CREATE ROLE hcadmin LOGIN PASSWORD 'hcadmin_password';
+	END IF;
+END
+$$;
+
 GRANT ALL ON SCHEMA auth TO hcadmin;
 GRANT ALL ON SCHEMA patient TO hcadmin;
 GRANT ALL ON SCHEMA appointment TO hcadmin;

@@ -23,6 +23,7 @@ import BillingPage from './pages/billing/BillingPage';
 import InvoiceCreatePage from './pages/billing/InvoiceCreatePage';
 import DischargePage from './pages/discharge/DischargePage';
 import AlertsPage from './pages/alerts/AlertsPage';
+import FeedbackPage from './pages/feedback/FeedbackPage';
 import RAGPage from './pages/rag/RAGPage';
 import AdminPage from './pages/admin/AdminPage';
 
@@ -76,6 +77,9 @@ function AppRoutes() {
         {/* Alerts Module */}
         <Route path="alerts" element={<ProtectedRoute allowedRoles={['Admin', 'Doctor', 'Senior Doctor', 'Nurse']}><AlertsPage /></ProtectedRoute>} />
 
+        {/* Feedback Module */}
+        <Route path="feedback" element={<ProtectedRoute allowedRoles={['Admin']}><FeedbackPage /></ProtectedRoute>} />
+        
         {/* RAG Module */}
         <Route path="rag" element={<ProtectedRoute allowedRoles={['Admin', 'Doctor', 'Senior Doctor']}><RAGPage /></ProtectedRoute>} />
 

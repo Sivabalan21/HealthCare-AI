@@ -6,3 +6,4 @@ services/auth/node_modules/
 services/healthcare/node_modules/
 services/ai/src/__pycache__/main.cpython-313.pyc
 services/ai/src/__pycache__/
+.env

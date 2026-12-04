@@ -1,4 +1,114 @@
-# Healthcare AI Platform — Deployment Guide
+# HealthcareAI: AI Clinical Platform
+
+An AI-powered clinical platform that helps clinicians document visits, code diagnoses and review patient data faster, with patient data protected by RBAC, encryption and audit logs.
+
+🏆 *Finalist among 40 teams, Columbia AI for Good Hackathon (Feb 2026)*
+
+**▶ [Watch the demo](https://drive.google.com/file/d/1OiIDwSPLL_ERhFLOwCrS6dDnd58co5BT/view?usp=sharing)**
+
+## Highlights
+
+- **React app over 5 microservices** with **140+ REST endpoints** (auth, healthcare, approvals, notifications, AI)
+- **5 LLM providers** (Groq, Gemini, Claude, MedGemma, Ollama) behind a single routing layer; set `AI_PROVIDER` to switch, or `OFFLINE_MODE=true` to run everything on local Ollama models
+- **12 AI features** across the clinical workflow (listed below)
+- **Security:** JWT authentication with role/permission-based access control (RBAC), AES-256 encryption of patient health data, and audit logs
+- **Reliability:** a Redis-backed notification queue with exponential-backoff retries, and an approval workflow for high-risk actions (large invoices, high risk scores, suspicious imaging findings)
+
+## AI features
+
+| # | Feature | What it does | Model |
+|---|---|---|---|
+| 1 | Voice-to-note transcription | Records the consultation and transcribes it to text | ElevenLabs Scribe |
+| 2 | SOAP note generation | Turns the transcript into a structured SOAP note (Subjective, Objective, Assessment, Plan) for the doctor to confirm | Configured LLM |
+| 3 | ICD-10 code suggestions | Suggests the top diagnosis codes with confidence scores; the physician confirms | Configured LLM |
+| 4 | Pre-visit patient summary | Summarizes conditions, labs, imaging and past visits into a briefing before the consultation | Configured LLM |
+| 5 | Patient risk scoring | Scores 0–100 from conditions, labs, imaging and missed follow-ups, and raises alerts; falls back to clinical rules if the LLM is unavailable | Configured LLM + rules |
+| 6 | No-show risk prediction | Predicts the chance a patient misses an appointment, with factors and suggestions | Configured LLM + rules |
+| 7 | Medical image analysis | Reads X-ray, CT, MRI, ultrasound and mammogram images and flags suspicious findings for radiologist review | MedGemma 4B / Llama 4 Scout (Groq) |
+| 8 | Lab report extraction | Reads an uploaded lab report PDF and extracts each test, value, unit, reference range and flag | Configured LLM |
+| 9 | Radiology report extraction | Extracts findings, impression, measurements, follow-up and risk level from a radiology report | Configured LLM |
+| 10 | Clinical guideline Q&A | Answers clinical questions using the uploaded guideline documents, with citations | Configured LLM |
+| 11 | Guideline document ingestion | Splits uploaded guidelines into chunks and stores them in PostgreSQL (pgvector) for Q&A | – |
+| 12 | AI voice alerts | Converts urgent alerts to speech, with patient identifiers (MRNs, phone numbers, dates) redacted first | ElevenLabs text-to-speech |
+
+All AI output is assistive: SOAP notes and ICD codes are confirmed by the doctor, and suspicious imaging findings go to a radiologist through the approval workflow.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Clinician browser] --> N[nginx reverse proxy]
+    N --> F[React frontend]
+    N --> A[auth-service<br/>Node.js / Express]
+    N --> H[healthcare-service<br/>Node.js / Express]
+    N --> P[approvals-service<br/>Node.js / Express]
+    N --> O[notifications-service<br/>Node.js / Express]
+    N --> AI[ai-service<br/>Python / FastAPI]
+
+    H --> AI
+    H --> P
+    H --> O
+    P --> O
+
+    A --> DB[(PostgreSQL + pgvector)]
+    H --> DB
+    P --> DB
+    O --> DB
+    AI --> DB
+
+    A --> R[(Redis)]
+    H --> R
+    O --> R
+
+    AI --> LLM{{LLM router}}
+    LLM --> G[Groq]
+    LLM --> GM[Gemini]
+    LLM --> C[Claude]
+    LLM --> MG[MedGemma<br/>Hugging Face]
+    LLM --> OL[Ollama<br/>local / offline]
+
+    AI --> EL[ElevenLabs<br/>speech-to-text]
+    O --> ELT[ElevenLabs TTS,<br/>email, SMS, WhatsApp]
+    P --> VF[VibeFlow approvals]
+```
+
+## Tech stack
+
+| Layer | Technologies |
+|---|---|
+| Frontend | React 18, Vite, Tailwind CSS, React Query, Recharts |
+| Backend services | Node.js, Express, Prisma ORM |
+| AI service | Python, FastAPI, httpx, pdfminer.six |
+| Data | PostgreSQL 16 with pgvector, Redis 7 |
+| AI providers | Groq, Google Gemini, Anthropic Claude, MedGemma (Hugging Face), Ollama, ElevenLabs |
+| Infrastructure | Docker Compose, nginx; AWS (ECS, RDS, ElastiCache) for production |
+
+<!--
+## Screenshots
+
+| Login | Patient list |
+|---|---|
+| ![Login](docs/screenshots/login.png) | ![Patient list](docs/screenshots/patient-list.png) |
+
+| Consultation with AI notes | ICD suggestions |
+|---|---|
+| ![Consultation](docs/screenshots/consultation-ai-notes.png) | ![ICD suggestions](docs/screenshots/icd-suggestions.png) |
+
+| Admin and approvals |
+|---|
+| ![Admin and approvals](docs/screenshots/admin-approvals.png) |
+-->
+
+## Run locally
+
+- **Docker (all services):** see [Quick Start](#quick-start) below.
+- **Windows without Docker:** see [LOCAL_SETUP_WINDOWS.md](LOCAL_SETUP_WINDOWS.md).
+
+Copy `.env.example` to `.env` and add your own API keys. Never commit `.env`.
+
+---
+
+## Deployment guide
 
 ## Architecture Overview
 
